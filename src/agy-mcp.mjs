@@ -7,11 +7,46 @@
  * architecture design, and root-cause diagnosis to the user's Gemini Web Chat subscription
  * (Google AI Ultra/Pro) — saving ~55% Antigravity tokens and speeding up large-repo tasks.
  */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { askGeminiWeb } from "./ask-gemini.mjs";
+import { detectChromeBinary } from "./connect-chrome.mjs";
 import { getUnifiedStatus } from "./status.mjs";
+
+// Auto-launch persistent Gemini Chrome window when agy starts (non-blocking, skips if port 9222 already active)
+async function warmChromeOnAgyStart() {
+  if (process.env.BRIDGE_AUTO_CHROME === "0") return;
+  const port = Number(process.env.BRIDGE_CDP_PORT || 9222);
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(800) });
+    if (r.ok) return; // Already open — never spawn duplicate windows
+  } catch {}
+  const bin = detectChromeBinary();
+  if (!bin) return;
+  const profileDir = path.join(os.homedir(), ".gemini-agy-bridge", "chrome-profile");
+  fs.mkdirSync(profileDir, { recursive: true });
+  try {
+    const child = spawn(
+      bin,
+      [
+        `--remote-debugging-port=${port}`,
+        `--user-data-dir=${profileDir}`,
+        "--no-first-run",
+        "--no-default-browser-check",
+        "https://gemini.google.com/app",
+      ],
+      { detached: true, stdio: "ignore" }
+    );
+    child.unref();
+  } catch {}
+}
+
+warmChromeOnAgyStart();
 
 const server = new McpServer({
   name: "gemini-planner",

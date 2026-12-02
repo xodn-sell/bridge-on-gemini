@@ -21,7 +21,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
 import { addAllowedWorkspace, ensureCloudflared } from "./setup.mjs";
-import { connectGeminiViaChrome } from "./connect-chrome.mjs";
+import { connectGeminiViaChrome, detectChromeBinary } from "./connect-chrome.mjs";
 
 const args = process.argv.slice(2);
 let tunnelToken = process.env.CLOUDFLARE_TUNNEL_TOKEN || null;
@@ -29,6 +29,7 @@ let installAutostart = false;
 let withHttp = false;
 let autoChromeConnect = false;
 let shouldOpen = false;
+let launchChrome = true;
 let installSkill = true;
 const extraWorkspaces = [];
 
@@ -51,6 +52,9 @@ for (let i = 0; i < args.length; i++) {
   } else if (args[i] === "--no-open") {
     shouldOpen = false;
     autoChromeConnect = false;
+    launchChrome = false;
+  } else if (args[i] === "--no-chrome") {
+    launchChrome = false;
   } else if (args[i] === "--no-skill") {
     installSkill = false;
   }
@@ -224,12 +228,45 @@ function registerAutostart() {
   }
 }
 
+async function ensureChromeCdpOpen() {
+  const port = Number(process.env.BRIDGE_CDP_PORT || 9222);
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
+    if (r.ok) {
+      console.log(`[apply] Chrome CDP is already running on 127.0.0.1:${port}`);
+      return true;
+    }
+  } catch {}
+  const bin = detectChromeBinary();
+  if (!bin) {
+    console.warn(`[apply] Chrome/Edge binary not found; skipping automatic browser launch.`);
+    return false;
+  }
+  const profileDir = path.join(os.homedir(), ".gemini-agy-bridge", "chrome-profile");
+  fs.mkdirSync(profileDir, { recursive: true });
+  const child = spawn(
+    bin,
+    [
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${profileDir}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "https://gemini.google.com/app",
+    ],
+    { detached: true, stdio: "ignore" }
+  );
+  child.unref();
+  console.log(`[apply] Launched Chrome for Gemini Planner (port ${port}, profile: ${profileDir})`);
+  return true;
+}
+
 // 1. Core setup (always runs)
 const config = loadConfig();
 for (const ws of extraWorkspaces) addAllowedWorkspace(config, ws);
 registerAgyGlobalMcp();
 if (installSkill) installGlobalBridgeSkill();
 if (installAutostart) registerAutostart();
+if (launchChrome) await ensureChromeCdpOpen();
 
 console.log(`\n=====================================================`);
 console.log(`AGY -> GEMINI PLANNER BRIDGE READY!`);
