@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<style>
+  body { width: 260px; margin: 0; padding: 14px 16px; font-family: system-ui, sans-serif; background: #111114; color: #F5F5F7; }
+  h3 { margin: 0 0 8px; font-size: 15px; }
+  .status { font-size: 13px; padding: 8px 10px; border-radius: 8px; background: #1D1D25; border: 1px solid #2D2D3A; }
+  .ok { color: #34D399; font-weight: 700; }
+  .err { color: #FF5C72; font-weight: 700; }
+  p { margin: 10px 0 0; font-size: 12px; color: #9B9BA6; line-height: 1.45; }
+</style>
+</head>
+<body>
+  <h3>Gemini AGY Bridge</h3>
+  <div class="status" id="st">확인 중...</div>
+  <p>기존 로그인된 Chrome 탭에서 <code>agy</code>의 <code>ask_gemini_planner</code> 요청을 자동으로 처리합니다.</p>
+  <script src="popup.js"></script>
+</body>
+</html>

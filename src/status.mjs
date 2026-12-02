@@ -62,9 +62,9 @@ export async function getUnifiedStatus() {
       mcpConfigRegistered: agyMcpRegistered,
       mcpConfigPath,
       bridgeSkillInstalled: fs.existsSync(skillPath),
+      existingChromeExtensionConnected: Boolean(localRes?.chromeExtensionConnected),
+      existingChromeCdpActive: cdpRes,
       chromeBinary: detectChromeBinary(),
-      chromeProfileReady: fs.existsSync(chromeProfile),
-      chromeCdpActive: cdpRes,
     },
     geminiToAgyHttp: {
       localServerOk: Boolean(localRes?.ok),

@@ -228,51 +228,43 @@ function registerAutostart() {
   }
 }
 
-async function ensureChromeCdpOpen() {
-  const port = Number(process.env.BRIDGE_CDP_PORT || 9222);
+async function ensureLocalRelayRunning(cfg) {
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
+    const r = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(1200) });
     if (r.ok) {
-      console.log(`[apply] Chrome CDP is already running on 127.0.0.1:${port}`);
-      return true;
+      const j = await r.json();
+      console.log(`[apply] Local relay server running on http://${cfg.host}:${cfg.port} (Chrome extension connected: ${Boolean(j.chromeExtensionConnected)})`);
+      return;
     }
   } catch {}
-  const bin = detectChromeBinary();
-  if (!bin) {
-    console.warn(`[apply] Chrome/Edge binary not found; skipping automatic browser launch.`);
-    return false;
-  }
-  const profileDir = path.join(os.homedir(), ".gemini-agy-bridge", "chrome-profile");
-  fs.mkdirSync(profileDir, { recursive: true });
-  const child = spawn(
-    bin,
-    [
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${profileDir}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "https://gemini.google.com/app",
-    ],
-    { detached: true, stdio: "ignore" }
-  );
+  const logFd = fs.openSync(path.join(LOGS_DIR, "server-bg.log"), "a");
+  const child = spawn(process.execPath, [path.join(BRIDGE_ROOT, "src", "server.mjs")], {
+    cwd: BRIDGE_ROOT,
+    detached: true,
+    windowsHide: true,
+    stdio: ["ignore", logFd, logFd],
+  });
   child.unref();
-  console.log(`[apply] Launched Chrome for Gemini Planner (port ${port}, profile: ${profileDir})`);
-  return true;
+  console.log(`[apply] Started local relay server on http://${cfg.host}:${cfg.port} (pid=${child.pid})`);
 }
 
-// 1. Core setup (always runs)
+// 1. Core setup (always runs — NEVER spawns a second blank Chrome window!)
 const config = loadConfig();
 for (const ws of extraWorkspaces) addAllowedWorkspace(config, ws);
 registerAgyGlobalMcp();
 if (installSkill) installGlobalBridgeSkill();
 if (installAutostart) registerAutostart();
-if (launchChrome) await ensureChromeCdpOpen();
+await ensureLocalRelayRunning(config);
 
+const extDir = path.join(BRIDGE_ROOT, "extension");
 console.log(`\n=====================================================`);
-console.log(`AGY -> GEMINI PLANNER BRIDGE READY!`);
-console.log(`1) Open a new agy session: tool "ask_gemini_planner" & "/bridge" are active.`);
-console.log(`2) On first call, sign into Google once in the Chrome window that opens.`);
-console.log(`3) Check full status anytime: npm run status`);
+console.log(`AGY -> EXISTING CHROME GEMINI BRIDGE READY!`);
+console.log(`1) Open your EXISTING logged-in Chrome -> chrome://extensions`);
+console.log(`2) Turn on "Developer mode" -> "Load unpacked" -> select:`);
+console.log(`     ${extDir}`);
+console.log(`   (Zero second Chrome window, zero re-login! Syncs automatically.)`);
+console.log(`3) Open a new agy session -> "ask_gemini_planner" & "/bridge" are active.`);
+console.log(`4) Verify anytime: npm run status`);
 console.log(`=====================================================\n`);
 
 // 2. Optional reverse HTTP MCP server + Cloudflare tunnel (for Gemini Web -> agy)

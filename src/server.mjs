@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -6,6 +7,30 @@ import { registerBridgeTools } from "./tools.mjs";
 
 const config = loadConfig();
 const MCP_PATH = `/mcp/${config.secretToken}`;
+
+// Localhost-only relay queue for the Existing-Chrome Manifest V3 Extension
+let lastExtensionSeen = 0;
+const pendingJobs = [];
+const waitingPolls = [];
+const jobResolvers = new Map();
+
+function isLocalDirectRequest(req) {
+  if (req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"]) return false;
+  const addr = req.socket?.remoteAddress || "";
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+}
+
+function dispatchNextJob() {
+  while (pendingJobs.length > 0 && waitingPolls.length > 0) {
+    const job = pendingJobs.shift();
+    const poll = waitingPolls.shift();
+    clearTimeout(poll.timer);
+    if (!poll.res.writableEnded) {
+      poll.res.writeHead(200, { "Content-Type": "application/json" });
+      poll.res.end(JSON.stringify({ job }));
+    }
+  }
+}
 
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
@@ -26,15 +51,17 @@ function readJsonBody(req) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  appendLog("requests.jsonl", {
-    method: req.method,
-    pathname: url.pathname,
-    userAgent: req.headers["user-agent"] || "",
-    accept: req.headers["accept"] || "",
-    contentType: req.headers["content-type"] || "",
-  });
+  if (!url.pathname.startsWith("/ext/poll")) {
+    appendLog("requests.jsonl", {
+      method: req.method,
+      pathname: url.pathname,
+      userAgent: req.headers["user-agent"] || "",
+      accept: req.headers["accept"] || "",
+      contentType: req.headers["content-type"] || "",
+    });
+  }
 
-  // Basic CORS for web clients / MCP inspectors
+  // Basic CORS for web clients / Chrome extension / MCP inspectors
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   res.setHeader(
@@ -56,9 +83,92 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: "gemini-agy-bridge",
         allowedRoots: config.allowedRoots,
+        chromeExtensionConnected: Date.now() - lastExtensionSeen < 35000,
       })
     );
     return;
+  }
+
+  // ── Localhost-only Chrome Extension Relay (/ext/*) ────────────────
+  if (url.pathname.startsWith("/ext/")) {
+    if (!isLocalDirectRequest(req)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Forbidden: localhost only" }));
+      return;
+    }
+
+    if (url.pathname === "/ext/poll" && req.method === "GET") {
+      lastExtensionSeen = Date.now();
+      if (pendingJobs.length > 0) {
+        const job = pendingJobs.shift();
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ job }));
+        return;
+      }
+      const entry = { res, timer: null };
+      entry.timer = setTimeout(() => {
+        const i = waitingPolls.indexOf(entry);
+        if (i !== -1) waitingPolls.splice(i, 1);
+        if (!res.writableEnded) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ job: null }));
+        }
+      }, 15000);
+      waitingPolls.push(entry);
+      req.on("close", () => {
+        clearTimeout(entry.timer);
+        const i = waitingPolls.indexOf(entry);
+        if (i !== -1) waitingPolls.splice(i, 1);
+      });
+      return;
+    }
+
+    if (url.pathname === "/ext/result" && req.method === "POST") {
+      lastExtensionSeen = Date.now();
+      let body;
+      try { body = await readJsonBody(req); } catch { body = {}; }
+      const entry = jobResolvers.get(body?.id);
+      if (entry) {
+        clearTimeout(entry.timer);
+        jobResolvers.delete(body.id);
+        entry.resolve(body);
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (url.pathname === "/ext/enqueue" && req.method === "POST") {
+      let body;
+      try { body = await readJsonBody(req); } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "Invalid JSON" }));
+        return;
+      }
+      if (!body?.prompt) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "prompt is required" }));
+        return;
+      }
+      const id = crypto.randomUUID();
+      const timeoutMs = Number(body.timeoutMs || 180000);
+      const t0 = Date.now();
+      const resultPromise = new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          jobResolvers.delete(id);
+          resolve({ ok: false, error: "Timed out waiting for Chrome extension response." });
+        }, timeoutMs + 5000);
+        jobResolvers.set(id, { resolve, timer });
+      });
+
+      pendingJobs.push({ id, prompt: body.prompt, newChat: body.newChat !== false, timeoutMs });
+      dispatchNextJob();
+
+      const result = await resultPromise;
+      res.writeHead(result.ok ? 200 : 500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ...result, elapsedMs: Date.now() - t0 }));
+      return;
+    }
   }
 
   // Exact match on secret MCP path (supports trailing slash too)

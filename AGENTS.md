@@ -23,8 +23,9 @@ Confirm:
 - `agyToGemini.bridgeSkillInstalled === true`
 - `agyToGemini.chromeBinary` is detected (Chrome or Edge)
 
-## Step 3: Tell the User How to Finish First-Time Google Sign-In
-Tell the user clearly:
-- **설치·전역 MCP 등록 완료!** 새 `agy` 세션을 열면 `ask_gemini_planner` 도구와 `/bridge`가 바로 활성화됩니다.
-- **최초 1회만**: 처음 `ask_gemini_planner`가 호출될 때 열리는 Chrome 창(`~/.gemini-agy-bridge/chrome-profile`)에서 구글 계정 로그인만 한 번 하시면, 그 이후부터는 **`agy` 안에서 말만 하면 자동으로 Gemini 채팅(구독 한도)을 불러서 설계·진단하고 코드만 수정**합니다.
-- *(선택)* Gemini 웹/앱에서 반대로 로컬 `agy`를 호출하고 싶을 때만 `npm run apply -- --with-http --open`을 실행해 클립보드에 복사된 URL을 커넥터에 붙여넣으면 됩니다.
+## Step 3: Connect the User's EXISTING Chrome (No Second Browser Window, No Re-Login!)
+Tell the user cleanly (takes 10 seconds, 1-time only):
+1. 이미 로그인된 **기존 Chrome** 주소창에 `chrome://extensions` 입력
+2. 우측 상단 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** 클릭 → 이 저장소 안의 **`extension/` 폴더** 선택
+3. 완료! 이제 새 Chrome 창을 띄우거나 구글 재로그인할 필요 없이, 새 `agy` 세션에서 말하면 **기존 로그인된 Chrome의 Gemini 탭**으로 자동 연결됩니다.
+4. `npm run status`에서 `existingChromeExtensionConnected: true`가 뜨면 연동 완료!

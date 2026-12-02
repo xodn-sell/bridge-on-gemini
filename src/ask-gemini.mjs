@@ -10,14 +10,10 @@
  *   npm run ask-gemini -- --workspace "/path/to/project" --prompt "Find the root cause of bug X"
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { LOGS_DIR, appendLog, loadConfig, resolveAllowedPath } from "./config.mjs";
-import { detectChromeBinary } from "./connect-chrome.mjs";
+import { BRIDGE_ROOT, appendLog, loadConfig, resolveAllowedPath } from "./config.mjs";
 
 const CDP_PORT = Number(process.env.BRIDGE_CDP_PORT || 9222);
-const PROFILE_DIR = path.join(os.homedir(), ".gemini-agy-bridge", "chrome-profile");
 const GEMINI_APP_URL = "https://gemini.google.com/app";
 
 const IGNORE_DIRS = new Set([
@@ -112,40 +108,38 @@ async function getCdpPages(port) {
   }
 }
 
-async function ensureGeminiTab(port) {
-  let pages = await getCdpPages(port);
-  if (!pages) {
-    const bin = detectChromeBinary();
-    if (!bin) throw new Error("Chrome or Edge binary not found. Set CHROME_BIN.");
-    fs.mkdirSync(PROFILE_DIR, { recursive: true });
-    const child = spawn(
-      bin,
-      [
-        `--remote-debugging-port=${port}`,
-        `--user-data-dir=${PROFILE_DIR}`,
-        "--no-first-run",
-        "--no-default-browser-check",
-        GEMINI_APP_URL,
-      ],
-      { detached: true, stdio: "ignore" }
-    );
-    child.unref();
-    const deadline = Date.now() + 20000;
-    while (Date.now() < deadline) {
-      pages = await getCdpPages(port);
-      if (pages && pages.length > 0) break;
-      await new Promise((r) => setTimeout(r, 400));
-    }
-  }
-  if (!pages || pages.length === 0) {
-    throw new Error(`Could not connect to Chrome DevTools on 127.0.0.1:${port}`);
-  }
+async function findExistingCdpGeminiTab(port) {
+  const pages = await getCdpPages(port);
+  if (!pages || pages.length === 0) return null;
   const page =
     pages.find((p) => p.type === "page" && p.url?.includes("gemini.google.com/app")) ||
     pages.find((p) => p.type === "page" && p.url?.includes("gemini.google.com")) ||
     pages.find((p) => p.type === "page" && p.webSocketDebuggerUrl);
-  if (!page?.webSocketDebuggerUrl) throw new Error("No debuggable Chrome page found.");
-  return page;
+  return page?.webSocketDebuggerUrl ? page : null;
+}
+
+async function tryExistingChromeExtension(cfg, fullPrompt, newChat, timeoutMs) {
+  let health;
+  try {
+    const hr = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(1500) });
+    if (!hr.ok) return null;
+    health = await hr.json();
+  } catch {
+    return null;
+  }
+  if (!health?.chromeExtensionConnected) return null;
+
+  const r = await fetch(`http://${cfg.host}:${cfg.port}/ext/enqueue`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: fullPrompt, newChat, timeoutMs }),
+    signal: AbortSignal.timeout(timeoutMs + 10000),
+  });
+  const data = await r.json();
+  if (!data?.ok || !data?.response) {
+    throw new Error(data?.error || "Existing Chrome extension failed to get Gemini response.");
+  }
+  return data.response;
 }
 
 class CdpClient {
@@ -202,12 +196,9 @@ export async function askGeminiWeb({
   if (!question || !question.trim()) throw new Error("question is required");
   const t0 = Date.now();
 
-  // Optional workspace boundary validation if config has allowedRoots
-  if (workspace) {
-    const cfg = loadConfig();
-    if (cfg.allowedRoots && cfg.allowedRoots.length > 0) {
-      resolveAllowedPath(cfg, workspace);
-    }
+  const cfg = loadConfig();
+  if (workspace && cfg.allowedRoots && cfg.allowedRoots.length > 0) {
+    resolveAllowedPath(cfg, workspace);
   }
 
   const contextText = workspace || (files && files.length > 0)
@@ -225,7 +216,30 @@ ${question.trim()}
 ${contextText}`
     : question.trim();
 
-  const target = await ensureGeminiTab(CDP_PORT);
+  // Priority 1: Existing logged-in Chrome via MV3 Extension (ZERO new Chrome window, ZERO re-login!)
+  const extResp = await tryExistingChromeExtension(cfg, fullPrompt, newChat, timeoutMs);
+  if (extResp) {
+    const elapsedMs = Date.now() - t0;
+    appendLog("ask-gemini.jsonl", {
+      via: "chrome-extension",
+      workspace: workspace || null,
+      contextChars: contextText.length,
+      responseChars: extResp.length,
+      elapsedMs,
+    });
+    return { response: extResp, contextChars: contextText.length, elapsedMs, via: "chrome-extension" };
+  }
+
+  // Priority 2: Existing Chrome with remote debugging already enabled (chrome://inspect/#remote-debugging)
+  const target = await findExistingCdpGeminiTab(CDP_PORT);
+  if (!target) {
+    const extDir = path.join(BRIDGE_ROOT, "extension");
+    throw new Error(
+      `EXISTING_CHROME_NOT_CONNECTED: 새 빈 Chrome을 띄우지 않고 기존 Chrome을 그대로 쓰려면 아래 중 하나만 1회 설정하세요:\n` +
+      `  1) (권장) 기존 Chrome 주소창에 chrome://extensions 입력 -> 우측 상단 '개발자 모드' 켜기 -> '압축해제된 확장 프로그램을 로드합니다' -> "${extDir}" 선택\n` +
+      `  2) 또는 기존 Chrome 주소창에 chrome://inspect/#remote-debugging 입력 -> 원격 디버깅 켜기 (포트 ${CDP_PORT})`
+    );
+  }
   const cdp = new CdpClient(target.webSocketDebuggerUrl);
 
   try {
@@ -263,7 +277,7 @@ ${contextText}`
 
     if (needsLogin || !editorReady) {
       throw new Error(
-        `NEED_GOOGLE_LOGIN: Chrome 창을 열었습니다(${PROFILE_DIR}). 해당 Chrome 창에서 구글 계정 로그인을 딱 1번만 완료한 뒤 다시 요청해 주세요.`
+        `NEED_GOOGLE_LOGIN: 기존 Chrome의 gemini.google.com 로그인 상태를 확인한 뒤 다시 요청해 주세요.`
       );
     }
 
@@ -339,6 +353,7 @@ ${contextText}`
 
     const elapsedMs = Date.now() - t0;
     appendLog("ask-gemini.jsonl", {
+      via: "chrome-cdp",
       workspace: workspace || null,
       contextChars: contextText.length,
       responseChars: lastText.length,
@@ -349,6 +364,7 @@ ${contextText}`
       response: lastText,
       contextChars: contextText.length,
       elapsedMs,
+      via: "chrome-cdp",
     };
   } finally {
     cdp.close();

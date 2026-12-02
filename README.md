@@ -21,7 +21,7 @@
 https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 보고 내 PC에 설치하고 적용해 줘.
 ```
 
-> - **`agy` 중심 기본 동작 (`npm run apply`)**: `~/.gemini/config/mcp_config.json`에 **`gemini-planner` MCP 서버(`ask_gemini_planner`)**와 **`/bridge` 전역 스킬**을 자동 등록합니다. 새 `agy` 창에서 평소처럼 작업하면, 큰 설계·탐색 시 `agy`가 자동으로 내 PC의 **일반 Chrome/Edge(`gemini.google.com/app`)**로 코드를 묶어 보내 설계안을 받아온 뒤 수정만 실행합니다. *(최초 1회 구글 로그인만 하면 이후 완전 자동)*
+> - **기존 Chrome 그대로 연결 (새 크롬 창·재로그인 없음!)**: `npm run apply`로 `agy` 전역 MCP(`gemini-planner`) + `/bridge` 스킬 + 로컬 릴레이를 설치한 뒤, **이미 로그인된 기존 Chrome**의 `chrome://extensions` → 개발자 모드 → **`extension/` 폴더**를 딱 1번만 로드하면 끝입니다. (Edge·Brave 등 모든 크로미움 브라우저 지원)
 > - **비효율 6구간 자동 제외(OFF)**: 1~2줄 수정·3회 초과 디버깅·이미 읽은 파일·로컬 미디어/브라우저·민감 파일·대규모 반복 편집은 매번 끄지 않아도 로컬 `agy` 단독으로 직행합니다.
 > - **양방향 지원 (선택)**: 반대로 Gemini 웹/데스크톱 앱(`Alt+G`)에서 로컬 `agy`를 부르고 싶을 때는 `npm run apply -- --with-http --open`으로 HTTPS MCP 커넥터도 함께 켤 수 있습니다.
 

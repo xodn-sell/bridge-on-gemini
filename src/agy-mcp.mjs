@@ -3,62 +3,51 @@
  * Local Stdio MCP Server for Antigravity CLI (agy).
  *
  * Registered automatically into ~/.gemini/config/mcp_config.json by `npm run apply`.
- * Gives EVERY local `agy` session native tools to offload heavy codebase exploration,
- * architecture design, and root-cause diagnosis to the user's Gemini Web Chat subscription
- * (Google AI Ultra/Pro) — saving ~55% Antigravity tokens and speeding up large-repo tasks.
+ * NEVER spawns a second blank Chrome window — instead ensures the lightweight local
+ * relay (127.0.0.1:8787) is running so the user's EXISTING logged-in Chrome extension
+ * (`extension/`) or existing remote-debugging session handles Gemini Chat directly.
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
 import { askGeminiWeb } from "./ask-gemini.mjs";
-import { detectChromeBinary } from "./connect-chrome.mjs";
 import { getUnifiedStatus } from "./status.mjs";
 
-// Auto-launch persistent Gemini Chrome window when agy starts (non-blocking, skips if port 9222 already active)
-async function warmChromeOnAgyStart() {
-  if (process.env.BRIDGE_AUTO_CHROME === "0") return;
-  const port = Number(process.env.BRIDGE_CDP_PORT || 9222);
+async function ensureLocalRelayRunning() {
+  const cfg = loadConfig();
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(800) });
-    if (r.ok) return; // Already open — never spawn duplicate windows
+    const r = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(800) });
+    if (r.ok) return;
   } catch {}
-  const bin = detectChromeBinary();
-  if (!bin) return;
-  const profileDir = path.join(os.homedir(), ".gemini-agy-bridge", "chrome-profile");
-  fs.mkdirSync(profileDir, { recursive: true });
   try {
-    const child = spawn(
-      bin,
-      [
-        `--remote-debugging-port=${port}`,
-        `--user-data-dir=${profileDir}`,
-        "--no-first-run",
-        "--no-default-browser-check",
-        "https://gemini.google.com/app",
-      ],
-      { detached: true, stdio: "ignore" }
-    );
+    const logFd = fs.openSync(path.join(LOGS_DIR, "server-bg.log"), "a");
+    const child = spawn(process.execPath, [path.join(BRIDGE_ROOT, "src", "server.mjs")], {
+      cwd: BRIDGE_ROOT,
+      detached: true,
+      windowsHide: true,
+      stdio: ["ignore", logFd, logFd],
+    });
     child.unref();
   } catch {}
 }
 
-warmChromeOnAgyStart();
+ensureLocalRelayRunning();
 
 const server = new McpServer({
   name: "gemini-planner",
-  version: "1.2.0",
+  version: "1.3.0",
 });
 
 server.registerTool(
   "ask_gemini_planner",
   {
-    title: "Ask Gemini Web Chat (Planner / Architect)",
+    title: "Ask Gemini Web Chat (Existing Chrome Planner)",
     description:
-      "Packs local workspace code context without extra agy file-read turns and sends an architecture, exploration, code-review, or bug-diagnosis question to the user's Gemini Web Chat (Google AI Ultra/Pro subscription). Use this for non-trivial design or multi-file root-cause analysis to save ~55% agy tokens. Skip for 1-2 line edits, >3-turn live debugging, already-read files, local media/browser tools, or sensitive secrets.",
+      "Packs local workspace code context without extra agy file-read turns and sends an architecture, exploration, code-review, or bug-diagnosis question to the user's EXISTING logged-in Chrome (gemini.google.com/app) via the local Chrome extension or existing CDP port. Skip for 1-2 line edits, >3-turn live debugging, already-read files, local media/browser tools, or sensitive secrets.",
     inputSchema: {
       question: z.string().min(3).describe("The design, code-review, or bug-diagnosis question for Gemini Planner."),
       workspace: z.string().optional().describe("Absolute path to the project folder to pack automatically."),
@@ -78,7 +67,7 @@ server.registerTool(
         content: [
           {
             type: "text",
-            text: `${res.response}\n\n---\n[gemini-planner: packed ${res.contextChars} chars, replied in ${(res.elapsedMs / 1000).toFixed(1)}s]`,
+            text: `${res.response}\n\n---\n[gemini-planner (${res.via}): packed ${res.contextChars} chars, replied in ${(res.elapsedMs / 1000).toFixed(1)}s]`,
           },
         ],
       };
@@ -96,7 +85,7 @@ server.registerTool(
   {
     title: "Check Full Gemini-AGY Bridge Status",
     description:
-      "Verifies global agy MCP registration, /bridge skill, Chrome/Edge bridge profile, local HTTP bridge health, and live Cloudflare tunnel MCP endpoint in one call.",
+      "Verifies global agy MCP registration, /bridge skill, Existing-Chrome extension connection, local relay health, and optional Cloudflare tunnel in one call.",
     inputSchema: {},
   },
   async () => {
