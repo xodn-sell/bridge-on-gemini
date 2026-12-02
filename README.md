@@ -5,7 +5,7 @@
 ![Benchmark Preview](media/preview.png)
 
 > 🎬 **모션그래픽 소개 영상 (16:9 · 1080p 60fps)**: [`media/gemini-agy-bridge-launch.mp4`](media/gemini-agy-bridge-launch.mp4)
-> 📱 **릴스 / 쇼츠 세로 영상 (9:16 · 1080×1920 30fps · 34.0초)**: [`media/gemini-agy-bridge-reels.mp4`](media/gemini-agy-bridge-reels.mp4)
+> 📱 **릴스 / 쇼츠 세로 영상 (9:16 · 1080×1920 30fps · 28.5초)**: [`media/gemini-agy-bridge-reels.mp4`](media/gemini-agy-bridge-reels.mp4)
 
 - **탐색·설계(`pack_context`, `repo_tree`, `read_file`, `search_code`, `git_status_diff`)**: `agy` 토큰 **0** 소비
 - **제작·실행(`agy_exec`, `agy_resume`)**: 확정된 패치 명세만 로컬 `agy`에 단발 위임
