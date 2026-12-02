@@ -9,29 +9,27 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
 import { askGeminiWeb } from "./ask-gemini.mjs";
-import { detectChromeBinary } from "./connect-chrome.mjs";
 import { getUnifiedStatus } from "./status.mjs";
 
-function isDefaultChromeRunning() {
+function openInDefaultBrowser(url) {
   try {
     if (process.platform === "win32") {
-      const r = spawnSync("tasklist", ["/FI", "IMAGENAME eq chrome.exe", "/NH"], { encoding: "utf8", windowsHide: true });
-      return /chrome\.exe/i.test(r.stdout || "");
+      spawn("explorer.exe", [url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    } else if (process.platform === "darwin") {
+      spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+    } else {
+      spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
     }
-    const r = spawnSync("pgrep", ["-x", process.platform === "darwin" ? "Google Chrome" : "chrome"], { encoding: "utf8" });
-    return r.status === 0;
-  } catch {
-    return false;
-  }
+  } catch {}
 }
 
-async function ensureLocalRelayAndExistingChrome() {
+async function ensureLocalRelayAndExistingBrowser() {
   const cfg = loadConfig();
   let health = null;
   try {
@@ -52,20 +50,14 @@ async function ensureLocalRelayAndExistingChrome() {
     } catch {}
   }
 
-  // If user's normal Chrome is NOT running yet, launch their EXISTING default Chrome profile
-  // (NEVER --user-data-dir blank profile, NEVER a duplicate window if Chrome is already open!)
-  if (process.env.BRIDGE_AUTO_CHROME !== "0" && !health?.chromeExtensionConnected && !isDefaultChromeRunning()) {
-    const bin = detectChromeBinary();
-    if (bin) {
-      try {
-        const child = spawn(bin, ["https://gemini.google.com/app"], { detached: true, stdio: "ignore" });
-        child.unref();
-      } catch {}
-    }
+  // Just like `claude`/`codex` CLI login: open Gemini in the OS default already-logged-in browser
+  // whenever the bridge extension is not yet connected (skips once extension is active!)
+  if (process.env.BRIDGE_AUTO_CHROME !== "0" && !health?.chromeExtensionConnected) {
+    openInDefaultBrowser("https://gemini.google.com/app");
   }
 }
 
-ensureLocalRelayAndExistingChrome();
+ensureLocalRelayAndExistingBrowser();
 
 const server = new McpServer({
   name: "gemini-planner",
