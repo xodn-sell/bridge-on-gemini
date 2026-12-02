@@ -24,6 +24,12 @@ https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 보고 내 PC에 �
 > - **일반 Chrome / Edge 자동 적용 (`npm run apply`)**: 별도 브라우저 설치 없이 내 PC의 기본 **Chrome/Edge**로 커넥터 등록(`맞춤 앱 만들기 → URL 입력 → 연결`)까지 자동 실행합니다. (최초 1회 구글 로그인만 해두면 세션이 유지됩니다.)
 > - **Gemini 데스크톱 앱(`Alt+G`) · 모바일 자동 동기화**: 커넥터는 구글 계정 단위로 저장되므로 Chrome에서 한 번 연결되면 **Gemini 데스크톱 앱과 모바일 앱에도 즉시 자동 반영**됩니다. (`--autostart`로 부팅 자동 실행 등록 가능)
 
+### 설치 후 켜기 / 끄기
+- **켜기**: `npm run apply` (또는 `agy`에서 `/bridge on` · 백그라운드 자동 기동 + URL 자동 복사)
+- **끄기**: 실행 중인 브릿지/터널 프로세스 종료 (또는 `agy`에서 `/bridge off`)
+- **부팅 자동 실행**: `npm run apply -- --autostart` (고정 도메인은 `--tunnel-token <토큰>` 함께 지정)
+- **Gemini에서 호출**: 웹 또는 데스크톱 앱(`Alt+G`)에서 `@Gemini Agy Bridge` 입력 후 요청
+
 ### 직접 설치 (3단계)
 
 ### 사전 준비
