@@ -1,27 +1,8 @@
 const BRIDGE_BASE = "http://127.0.0.1:8787";
 const GEMINI_URL = "https://gemini.google.com/app";
+const BRIDGE_HEADERS = { "X-Gemini-Bridge": "1" };
 
 let polling = false;
-
-async function findOrOpenGeminiTab(newChat) {
-  const tabs = await chrome.tabs.query({ url: ["https://gemini.google.com/*"] });
-  let tab = tabs.find((t) => t.url && t.url.includes("gemini.google.com/app")) || tabs[0];
-
-  if (!tab) {
-    const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-    tab = await chrome.tabs.create({
-      ...(win?.id ? { windowId: win.id } : {}),
-      url: GEMINI_URL,
-      active: false,
-      pinned: true,
-    });
-    await waitForTabComplete(tab.id, 15000);
-  } else if (newChat) {
-    await chrome.tabs.update(tab.id, { url: GEMINI_URL });
-    await waitForTabComplete(tab.id, 15000);
-  }
-  return tab;
-}
 
 function waitForTabComplete(tabId, timeoutMs = 15000) {
   return new Promise((resolve) => {
@@ -41,11 +22,43 @@ function waitForTabComplete(tabId, timeoutMs = 15000) {
   });
 }
 
+async function findOrOpenGeminiTab(newChat) {
+  const tabs = await chrome.tabs.query({ url: ["https://gemini.google.com/*"] });
+  let tab = tabs.find((t) => t.url && t.url.includes("gemini.google.com/app")) || tabs[0];
+
+  if (!tab) {
+    const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+    tab = await chrome.tabs.create({
+      ...(win?.id ? { windowId: win.id } : {}),
+      url: GEMINI_URL,
+      active: false,
+      pinned: true,
+    });
+    await waitForTabComplete(tab.id, 15000);
+  } else {
+    if (tab.discarded) {
+      const wait = waitForTabComplete(tab.id, 15000);
+      await chrome.tabs.reload(tab.id);
+      await wait;
+    } else if (newChat) {
+      const wait = waitForTabComplete(tab.id, 15000);
+      await chrome.tabs.update(tab.id, { url: GEMINI_URL });
+      await wait;
+    }
+  }
+
+  // Prevent Chrome Memory Saver from discarding the bridge tab
+  try {
+    await chrome.tabs.update(tab.id, { autoDiscardable: false });
+  } catch {}
+
+  return tab;
+}
+
 // Runs inside the existing logged-in https://gemini.google.com/app tab
 async function pageExecutePrompt(promptText, timeoutMs) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  // Wait up to 12s for Gemini rich text editor
   let editor = null;
   const edDeadline = Date.now() + 12000;
   while (Date.now() < edDeadline) {
@@ -65,7 +78,6 @@ async function pageExecutePrompt(promptText, timeoutMs) {
   const getResponses = () => [...document.querySelectorAll("model-response, message-content")];
   const beforeCount = getResponses().length;
 
-  // Insert full prompt safely without splitting lines into premature Enter presses
   editor.focus();
   document.execCommand("selectAll", false, null);
   document.execCommand("delete", false, null);
@@ -74,14 +86,14 @@ async function pageExecutePrompt(promptText, timeoutMs) {
     editor.innerText = promptText;
     editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: promptText }));
   }
-  await sleep(500);
+  await sleep(600);
 
-  // Click Send button
+  // Exclude both [disabled] and [aria-disabled='true'] (Gemini uses aria-disabled)
   const sendSelectors = [
-    "button.send-button:not([disabled])",
-    "button[aria-label*='보내기']:not([disabled])",
-    "button[aria-label*='Send']:not([disabled])",
-    "button[aria-label*='전송']:not([disabled])",
+    "button.send-button:not([disabled]):not([aria-disabled='true'])",
+    "button[aria-label*='보내기']:not([disabled]):not([aria-disabled='true'])",
+    "button[aria-label*='Send']:not([disabled]):not([aria-disabled='true'])",
+    "button[aria-label*='전송']:not([disabled]):not([aria-disabled='true'])",
   ];
   let clicked = false;
   for (const sel of sendSelectors) {
@@ -96,7 +108,6 @@ async function pageExecutePrompt(promptText, timeoutMs) {
     editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
   }
 
-  // Wait until Gemini finishes streaming and text stabilizes
   const respDeadline = Date.now() + (timeoutMs || 180000);
   let lastText = "";
   let stableTicks = 0;
@@ -120,13 +131,22 @@ async function pageExecutePrompt(promptText, timeoutMs) {
     }
   }
 
-  if (!lastText) {
-    return { ok: false, error: "Gemini 응답 대기 시간이 초과되었습니다." };
+  if (!lastText || stableTicks < 2) {
+    return {
+      ok: false,
+      error: "Gemini 응답이 완료되기 전에 시간 초과되었습니다.",
+      partial: lastText || undefined,
+    };
   }
   return { ok: true, response: lastText };
 }
 
 async function handleJob(job) {
+  // Keep MV3 service worker alive while executeScript awaits Gemini streaming (up to 180s)
+  const keepAlive = setInterval(() => {
+    try { chrome.runtime.getPlatformInfo(() => {}); } catch {}
+  }, 20000);
+
   try {
     const tab = await findOrOpenGeminiTab(job.newChat !== false);
     const results = await chrome.scripting.executeScript({
@@ -137,17 +157,19 @@ async function handleJob(job) {
     const payload = results?.[0]?.result || { ok: false, error: "Script execution returned empty result" };
     await fetch(`${BRIDGE_BASE}/ext/result`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...BRIDGE_HEADERS },
       body: JSON.stringify({ id: job.id, ...payload }),
     });
   } catch (err) {
     try {
       await fetch(`${BRIDGE_BASE}/ext/result`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...BRIDGE_HEADERS },
         body: JSON.stringify({ id: job.id, ok: false, error: err?.message || String(err) }),
       });
     } catch {}
+  } finally {
+    clearInterval(keepAlive);
   }
 }
 
@@ -157,7 +179,10 @@ async function pollLoop() {
   try {
     while (true) {
       try {
-        const res = await fetch(`${BRIDGE_BASE}/ext/poll`, { cache: "no-store" });
+        const res = await fetch(`${BRIDGE_BASE}/ext/poll`, {
+          cache: "no-store",
+          headers: BRIDGE_HEADERS,
+        });
         if (!res.ok) {
           await new Promise((r) => setTimeout(r, 4000));
           continue;

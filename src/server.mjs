@@ -22,12 +22,18 @@ function isLocalDirectRequest(req) {
 
 function dispatchNextJob() {
   while (pendingJobs.length > 0 && waitingPolls.length > 0) {
-    const job = pendingJobs.shift();
     const poll = waitingPolls.shift();
     clearTimeout(poll.timer);
-    if (!poll.res.writableEnded) {
+    if (poll.res.writableEnded || poll.res.destroyed) {
+      continue;
+    }
+    const job = pendingJobs.shift();
+    lastExtensionSeen = Date.now();
+    try {
       poll.res.writeHead(200, { "Content-Type": "application/json" });
       poll.res.end(JSON.stringify({ job }));
+    } catch {
+      pendingJobs.unshift(job);
     }
   }
 }
@@ -76,7 +82,7 @@ const server = http.createServer(async (req, res) => {
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version"
+    "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, X-Gemini-Bridge"
   );
   res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
 
@@ -107,6 +113,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Require custom header on /ext/poll and /ext/result to block no-cors webpage requests
+    if ((url.pathname === "/ext/poll" || url.pathname === "/ext/result") && req.headers["x-gemini-bridge"] !== "1") {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Forbidden: missing X-Gemini-Bridge header" }));
+      return;
+    }
+
     if (url.pathname === "/ext/poll" && req.method === "GET") {
       lastExtensionSeen = Date.now();
       if (pendingJobs.length > 0) {
@@ -119,13 +132,13 @@ const server = http.createServer(async (req, res) => {
       entry.timer = setTimeout(() => {
         const i = waitingPolls.indexOf(entry);
         if (i !== -1) waitingPolls.splice(i, 1);
-        if (!res.writableEnded) {
+        if (!res.writableEnded && !res.destroyed) {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ job: null }));
         }
       }, 15000);
       waitingPolls.push(entry);
-      req.on("close", () => {
+      res.on("close", () => {
         clearTimeout(entry.timer);
         const i = waitingPolls.indexOf(entry);
         if (i !== -1) waitingPolls.splice(i, 1);
@@ -164,10 +177,11 @@ const server = http.createServer(async (req, res) => {
       const timeoutMs = Number(body.timeoutMs || 180000);
       const t0 = Date.now();
       const resultPromise = new Promise((resolve) => {
+        // Give extension extra 45s headroom for tab load (15s) + editor wait (12s) + streaming
         const timer = setTimeout(() => {
           jobResolvers.delete(id);
           resolve({ ok: false, error: "Timed out waiting for Chrome extension response." });
-        }, timeoutMs + 5000);
+        }, timeoutMs + 45000);
         jobResolvers.set(id, { resolve, timer });
       });
 

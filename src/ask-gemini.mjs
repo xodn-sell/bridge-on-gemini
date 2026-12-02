@@ -133,7 +133,7 @@ async function tryExistingChromeExtension(cfg, fullPrompt, newChat, timeoutMs) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt: fullPrompt, newChat, timeoutMs }),
-    signal: AbortSignal.timeout(timeoutMs + 10000),
+    signal: AbortSignal.timeout(timeoutMs + 50000),
   });
   const data = await r.json();
   if (!data?.ok || !data?.response) {
@@ -297,13 +297,13 @@ ${contextText}`
     await cdp.send("Input.insertText", { text: fullPrompt });
     await new Promise((r) => setTimeout(r, 600));
 
-    // Click Send button
+    // Click Send button (exclude aria-disabled='true' too)
     const clickedSend = await cdp.eval(`(() => {
       const selectors = [
-        "button.send-button:not([disabled])",
-        "button[aria-label*='보내기']:not([disabled])",
-        "button[aria-label*='Send']:not([disabled])",
-        "button[aria-label*='전송']:not([disabled])",
+        "button.send-button:not([disabled]):not([aria-disabled='true'])",
+        "button[aria-label*='보내기']:not([disabled]):not([aria-disabled='true'])",
+        "button[aria-label*='Send']:not([disabled]):not([aria-disabled='true'])",
+        "button[aria-label*='전송']:not([disabled]):not([aria-disabled='true'])",
       ];
       for (const sel of selectors) {
         const btn = document.querySelector(sel);
