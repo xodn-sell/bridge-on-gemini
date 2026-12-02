@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
@@ -9,11 +9,48 @@ const args = process.argv.slice(2);
 const config = loadConfig();
 
 let tunnelToken = process.env.CLOUDFLARE_TUNNEL_TOKEN || null;
+let autoOpen = false;
 for (let i = 0; i < args.length; i++) {
   if ((args[i] === "--workspace" || args[i] === "-w") && args[i + 1]) {
     addAllowedWorkspace(config, args[++i]);
   } else if (args[i] === "--tunnel-token" && args[i + 1]) {
     tunnelToken = args[++i];
+  } else if (args[i] === "--open") {
+    autoOpen = true;
+  }
+}
+
+export function copyToClipboard(text) {
+  try {
+    if (process.platform === "win32") {
+      spawnSync("clip", [], { input: text, encoding: "utf8", windowsHide: true });
+      return true;
+    }
+    if (process.platform === "darwin") {
+      spawnSync("pbcopy", [], { input: text, encoding: "utf8" });
+      return true;
+    }
+    const r = spawnSync("xclip", ["-selection", "clipboard"], { input: text, encoding: "utf8" });
+    if (r.status === 0) return true;
+    const r2 = spawnSync("xsel", ["--clipboard", "--input"], { input: text, encoding: "utf8" });
+    return r2.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+export function openUrlInBrowser(url) {
+  try {
+    if (process.platform === "win32") {
+      spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    } else if (process.platform === "darwin") {
+      spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+    } else {
+      spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -55,14 +92,19 @@ function handleCfChunk(chunk) {
     printed = true;
     const fullUrl = `${m[0]}${mcpPath}`;
     fs.writeFileSync(liveUrlFile, fullUrl, "utf8");
+    const copied = copyToClipboard(fullUrl);
     console.log(`\n=====================================================`);
     console.log(`Gemini Web / App Custom Connector MCP URL:`);
     console.log(`  ${fullUrl}`);
+    if (copied) console.log(`  (Copied to clipboard automatically!)`);
     console.log(`=====================================================`);
     console.log(`1) Open https://gemini.google.com/customize/connectors`);
-    console.log(`2) Click "Custom" (+ 맞춤 앱 만들기) -> paste the URL above -> Connect`);
+    console.log(`2) Click "Custom" (+ 맞춤 앱 만들기) -> Ctrl+V -> Connect`);
     console.log(`3) Open Gemini Web or Desktop App (Alt+G) and mention @Gemini Agy Bridge`);
     console.log(`Press Ctrl+C to stop both server and tunnel.\n`);
+    if (autoOpen) {
+      openUrlInBrowser("https://gemini.google.com/customize/connectors");
+    }
   }
 }
 

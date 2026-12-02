@@ -8,6 +8,8 @@
   },
   "scripts": {
     "setup": "node src/setup.mjs",
+    "apply": "node src/apply.mjs",
+    "connect": "node src/connect-chrome.mjs",
     "bridge": "node src/cli.mjs",
     "start": "node src/server.mjs",
     "test": "node src/self-test.mjs",

@@ -13,13 +13,16 @@
 
 ---
 
-## 빠른 시작 (AI에게 바로 설치 맡기기)
+## 빠른 시작 (AI에게 설치·적용 전부 맡기기)
 
-직접 명령어를 치지 않고, 사용 중인 코딩 AI(`agy`, Claude Code, Codex, Cursor 등)에게 아래 문장만 보내면 됩니다:
+직접 명령어를 치지 않고, 사용 중인 코딩 AI(`agy`, Claude Code, Codex, Cursor 등)에게 아래 문장만 보내면 저장소 안의 [`AGENTS.md`](AGENTS.md)를 읽고 **설치 → 백그라운드 기동 → URL 발급 → Gemini 커넥터 연결**까지 자동으로 처리합니다:
 
 ```text
-https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 클론하고 내 PC에 설치·설정해 줘.
+https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 보고 내 PC에 설치하고 Gemini까지 적용해 줘.
 ```
+
+> - **일반 Chrome / Edge 자동 적용 (`npm run apply`)**: 별도 브라우저 설치 없이 내 PC의 기본 **Chrome/Edge**로 커넥터 등록(`맞춤 앱 만들기 → URL 입력 → 연결`)까지 자동 실행합니다. (최초 1회 구글 로그인만 해두면 세션이 유지됩니다.)
+> - **Gemini 데스크톱 앱(`Alt+G`) · 모바일 자동 동기화**: 커넥터는 구글 계정 단위로 저장되므로 Chrome에서 한 번 연결되면 **Gemini 데스크톱 앱과 모바일 앱에도 즉시 자동 반영**됩니다. (`--autostart`로 부팅 자동 실행 등록 가능)
 
 ### 직접 설치 (3단계)
 
