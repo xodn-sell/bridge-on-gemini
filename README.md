@@ -80,13 +80,16 @@ https://<random>.trycloudflare.com/mcp/<secretToken>
 
 ---
 
-## 성능 검증 및 오픈소스 벤치마크 (`promptfoo`)
+## 성능 검증 및 오픈소스 벤치마크 (`promptfoo` + End-to-End 실측)
 직접 벤치마크를 재현하려면:
 ```bash
-npm test    # 로컬 MCP 서버 & pack_context 자가 테스트
-npm run bench  # promptfoo 기반 단독 agy(high) vs 브릿지 분리(high/low) 비교
+npm test                                  # 로컬 MCP 서버 & pack_context 자가 테스트
+node bench/run-honest-e2e.mjs             # 추론+제작 총 시간 포함 End-to-End 실측
+npm run bench                             # promptfoo 기반 단독 agy vs 브릿지 비교
 ```
 
-3개 실전 태스크(총 27개 자동 테스트) 실측 요약:
-- **동일 성능(`high` vs `high`)**: 정확도 **27/27(100%) 유지**, `agy` 출력 토큰 **-70.4%**, 생각 토큰 **-64.5%**, 누적 컨텍스트(캐시 포함) **-63.9%**, 실행 시간 **4.1배 단축**.
+3개 실전 태스크(총 27개 자동 테스트, 실제 2단계 핸드오프) **End-to-End 실측 요약**:
+- **정확도**: **27/27 (100% 그대로 유지)** (동일 `high` 조건)
+- **AGY 출력 사용량**: **-53.9%** (`19,203 → 8,854`, 복잡한 캐시 구현 과제 단독 **-69.2%**)
+- **전체 작업 시간 (Planner 추론 + AGY 제작 전부 합산)**: **8분 30초 → 6분 48초 (-19.9%)**
 - 상세 운영 규칙과 주의사항은 [GEMINI_RULES.md](GEMINI_RULES.md)를 참고하세요.
