@@ -13,6 +13,7 @@ async function findOrOpenGeminiTab(newChat) {
       ...(win?.id ? { windowId: win.id } : {}),
       url: GEMINI_URL,
       active: false,
+      pinned: true,
     });
     await waitForTabComplete(tab.id, 15000);
   } else if (newChat) {

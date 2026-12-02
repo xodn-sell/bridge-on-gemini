@@ -61,8 +61,18 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  // Basic CORS for web clients / Chrome extension / MCP inspectors
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  // Strict Origin check on /ext/* (block arbitrary websites from calling localhost relay!)
+  const origin = req.headers["origin"] || "";
+  if (url.pathname.startsWith("/ext/")) {
+    if (origin && !origin.startsWith("chrome-extension://")) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Forbidden origin for /ext/*" }));
+      return;
+    }
+    if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+  }
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",

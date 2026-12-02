@@ -17,47 +17,26 @@ import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
 import { askGeminiWeb } from "./ask-gemini.mjs";
 import { getUnifiedStatus } from "./status.mjs";
 
-function openInDefaultBrowser(url) {
-  try {
-    if (process.platform === "win32") {
-      spawn("explorer.exe", [url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
-    } else if (process.platform === "darwin") {
-      spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
-    } else {
-      spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
-    }
-  } catch {}
-}
-
-async function ensureLocalRelayAndExistingBrowser() {
+async function ensureLocalRelay() {
   const cfg = loadConfig();
-  let health = null;
   try {
     const r = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(800) });
-    if (r.ok) health = await r.json();
+    if (r.ok) return;
   } catch {}
 
-  if (!health?.ok) {
-    try {
-      const logFd = fs.openSync(path.join(LOGS_DIR, "server-bg.log"), "a");
-      const child = spawn(process.execPath, [path.join(BRIDGE_ROOT, "src", "server.mjs")], {
-        cwd: BRIDGE_ROOT,
-        detached: true,
-        windowsHide: true,
-        stdio: ["ignore", logFd, logFd],
-      });
-      child.unref();
-    } catch {}
-  }
-
-  // Just like `claude`/`codex` CLI login: open Gemini in the OS default already-logged-in browser
-  // whenever the bridge extension is not yet connected (skips once extension is active!)
-  if (process.env.BRIDGE_AUTO_CHROME !== "0" && !health?.chromeExtensionConnected) {
-    openInDefaultBrowser("https://gemini.google.com/app");
-  }
+  try {
+    const logFd = fs.openSync(path.join(LOGS_DIR, "server-bg.log"), "a");
+    const child = spawn(process.execPath, [path.join(BRIDGE_ROOT, "src", "server.mjs")], {
+      cwd: BRIDGE_ROOT,
+      detached: true,
+      windowsHide: true,
+      stdio: ["ignore", logFd, logFd],
+    });
+    child.unref();
+  } catch {}
 }
 
-ensureLocalRelayAndExistingBrowser();
+ensureLocalRelay();
 
 const server = new McpServer({
   name: "gemini-planner",

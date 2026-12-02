@@ -56,13 +56,23 @@ export async function getUnifiedStatus() {
       : Promise.resolve(false),
   ]);
 
+  const extConnected = Boolean(localRes?.chromeExtensionConnected);
+  const stage = !agyMcpRegistered
+    ? "MCP_NOT_REGISTERED (run: npm run apply)"
+    : !localRes?.ok
+      ? "LOCAL_RELAY_OFF (run: npm run apply)"
+      : !extConnected && !cdpRes
+        ? "EXTENSION_NOT_LOADED (Chrome -> chrome://extensions -> Load unpacked: extension/)"
+        : "READY";
+
   return {
+    stage,
     elapsedMs: Date.now() - t0,
     agyToGemini: {
       mcpConfigRegistered: agyMcpRegistered,
       mcpConfigPath,
       bridgeSkillInstalled: fs.existsSync(skillPath),
-      existingChromeExtensionConnected: Boolean(localRes?.chromeExtensionConnected),
+      existingChromeExtensionConnected: extConnected,
       existingChromeCdpActive: cdpRes,
       chromeBinary: detectChromeBinary(),
     },
