@@ -13,23 +13,22 @@
 
 ---
 
-## 빠른 시작 (AI에게 설치·적용 전부 맡기기)
+## 빠른 시작 (`agy` 안에서 Gemini 채팅 자동 호출)
 
-직접 명령어를 치지 않고, 사용 중인 코딩 AI(`agy`, Claude Code, Codex, Cursor 등)에게 아래 문장만 보내면 저장소 안의 [`AGENTS.md`](AGENTS.md)를 읽고 **설치 → 백그라운드 기동 → URL 발급 → Gemini 커넥터 연결**까지 자동으로 처리합니다:
+직접 명령어를 치지 않고, `agy`에게 아래 문장만 보내면 저장소 안의 [`AGENTS.md`](AGENTS.md)를 읽고 **로컬 `agy` 전역 MCP(`gemini-planner`) + `/bridge` 스킬**까지 한 번에 자동 설치·적용합니다:
 
 ```text
-https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 보고 내 PC에 설치하고 Gemini까지 적용해 줘.
+https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 보고 내 PC에 설치하고 적용해 줘.
 ```
 
-> - **일반 Chrome / Edge 자동 적용 (`npm run apply`)**: 별도 브라우저 설치 없이 내 PC의 기본 **Chrome/Edge**로 커넥터 등록(`맞춤 앱 만들기 → URL 입력 → 연결`)까지 자동 실행합니다. (최초 1회 구글 로그인만 해두면 세션이 유지됩니다.)
-> - **`/bridge` 전역 스킬 기본 자동 설치**: 설치 시 **기본 ON + 비효율 6구간(1~2줄 수정·3회 초과 디버깅·이미 읽은 파일·로컬 미디어/브라우저·민감 파일·대규모 반복 편집) 자동 OFF** 규칙이 담긴 `/bridge` 스킬이 `~/.gemini/config/skills/bridge/SKILL.md`에 자동 설치됩니다.
-> - **Gemini 데스크톱 앱(`Alt+G`) · 모바일 자동 동기화**: 커넥터는 구글 계정 단위로 저장되므로 Chrome에서 한 번 연결되면 **Gemini 데스크톱 앱과 모바일 앱에도 즉시 자동 반영**됩니다. (`--autostart`로 부팅 자동 실행 등록 가능)
+> - **`agy` 중심 기본 동작 (`npm run apply`)**: `~/.gemini/config/mcp_config.json`에 **`gemini-planner` MCP 서버(`ask_gemini_planner`)**와 **`/bridge` 전역 스킬**을 자동 등록합니다. 새 `agy` 창에서 평소처럼 작업하면, 큰 설계·탐색 시 `agy`가 자동으로 내 PC의 **일반 Chrome/Edge(`gemini.google.com/app`)**로 코드를 묶어 보내 설계안을 받아온 뒤 수정만 실행합니다. *(최초 1회 구글 로그인만 하면 이후 완전 자동)*
+> - **비효율 6구간 자동 제외(OFF)**: 1~2줄 수정·3회 초과 디버깅·이미 읽은 파일·로컬 미디어/브라우저·민감 파일·대규모 반복 편집은 매번 끄지 않아도 로컬 `agy` 단독으로 직행합니다.
+> - **양방향 지원 (선택)**: 반대로 Gemini 웹/데스크톱 앱(`Alt+G`)에서 로컬 `agy`를 부르고 싶을 때는 `npm run apply -- --with-http --open`으로 HTTPS MCP 커넥터도 함께 켤 수 있습니다.
 
-### 설치 후 켜기 / 끄기
-- **켜기**: `npm run apply` (또는 `agy`에서 `/bridge on` · 백그라운드 자동 기동 + URL 자동 복사)
-- **끄기**: 실행 중인 브릿지/터널 프로세스 종료 (또는 `agy`에서 `/bridge off`)
-- **부팅 자동 실행**: `npm run apply -- --autostart` (고정 도메인은 `--tunnel-token <토큰>` 함께 지정)
-- **Gemini에서 호출**: 웹 또는 데스크톱 앱(`Alt+G`)에서 `@Gemini Agy Bridge` 입력 후 요청
+### 설치 후 확인 / 켜기 / 끄기
+- **전체 상태 한 번에 점검**: `npm run status` (또는 `agy`에서 `/bridge status` — MCP 등록 · Chrome · 로컬 서버 · 외부 터널까지 전부 확인)
+- **수동 테스트**: `npm run ask-gemini -- --workspace "." --prompt "이 프로젝트 구조 요약해 줘"`
+- **끄기**: `agy`에서 `/bridge off` (또는 `Ctrl+C`)
 
 ### 직접 설치 (3단계)
 

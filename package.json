@@ -9,6 +9,9 @@
   "scripts": {
     "setup": "node src/setup.mjs",
     "apply": "node src/apply.mjs",
+    "status": "node src/status.mjs",
+    "ask-gemini": "node src/ask-gemini.mjs",
+    "mcp-stdio": "node src/agy-mcp.mjs",
     "connect": "node src/connect-chrome.mjs",
     "bridge": "node src/cli.mjs",
     "start": "node src/server.mjs",
