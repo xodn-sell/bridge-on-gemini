@@ -1,0 +1,12 @@
+{
+  "port": 8787,
+  "host": "127.0.0.1",
+  "secretToken": "AUTO_GENERATED_ON_FIRST_RUN",
+  "agyPath": "AUTO_DETECTED_ON_FIRST_RUN",
+  "defaultEffort": "high",
+  "defaultMode": "auto",
+  "execTimeoutMs": 240000,
+  "allowedRoots": [
+    "/path/to/your/project"
+  ]
+}

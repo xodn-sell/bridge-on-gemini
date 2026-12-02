@@ -1,0 +1,15 @@
+node_modules/
+config.json
+bin/
+logs/
+bench/.runs/
+bench/results-metrics.jsonl
+bench/promptfoo-report.json
+media/keyframes/
+media/*.sheet.png
+media/v2-preview.*
+media/reels-preview.*
+video/
+.env
+.env.*
+!.env.example

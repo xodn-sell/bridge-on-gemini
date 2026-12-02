@@ -1,0 +1,98 @@
+description: "Gemini Web + AGY Bridge vs Standalone AGY (Same-Effort High vs High + Low Comparison)"
+
+prompts:
+  - "{{taskId}}"
+
+providers:
+  - id: file://provider.cjs
+    label: agy-standalone-high
+    config:
+      mode: standalone
+      effort: high
+  - id: file://provider.cjs
+    label: bridge-split-high
+    config:
+      mode: bridge_split
+      effort: high
+  - id: file://provider.cjs
+    label: bridge-split-low
+    config:
+      mode: bridge_split
+      effort: low
+
+defaultTest:
+  assert:
+    - type: javascript
+      value: |
+        const data = JSON.parse(output);
+        return {
+          pass: data.passed === data.total && data.total > 0,
+          score: data.passRate,
+          reason: `${data.passed}/${data.total} passed | tokens=${data.totalTokens} (cache=${data.cacheReadTokens}, think=${data.thinkingTokens}, turns=${data.numTurns}) | ${(data.elapsedMs/1000).toFixed(1)}s` + (data.failures.length ? ` | failures: ${data.failures.join('; ')}` : '')
+        };
+
+tests:
+  - description: "Task 1: Edge-case pricing bugfix + validation"
+    vars:
+      taskId: bugfix_pricing
+      standalonePrompt: |
+        Inspect pricing.mjs in the current working directory and fix all bugs directly in pricing.mjs.
+        Requirements for calculateOrderTotal(items, coupon):
+        1) Reject unknown coupon types (anything other than "percent" or "fixed") with TypeError.
+        2) Reject negative coupon values (< 0) with RangeError.
+        3) For "percent" coupons, clamp discount so total never goes below 0 (e.g. percent > 100 or subtotal 0).
+        4) For "fixed" coupons, clamp final total to at least 0 when fixed discount exceeds subtotal.
+        Write a quick test command via node to verify your changes, then reply DONE.
+      bridgeSpecPrompt: |
+        Apply this exact change to pricing.mjs in the current working directory (do not run extra exploratory commands):
+        Inside `if (coupon)` in `calculateOrderTotal`:
+        - Validate `if (typeof coupon.value !== "number" || coupon.value < 0) throw new RangeError("coupon.value must be non-negative");`
+        - If `coupon.type === "percent"`: compute `const pct = Math.min(coupon.value, 100); discount = Math.round(subtotal * (pct / 100));`
+        - Else if `coupon.type === "fixed"`: `discount = coupon.value;`
+        - Else: `throw new TypeError("Unknown coupon type");`
+        - Return `Math.max(0, subtotal - discount);`
+        Edit pricing.mjs directly and reply DONE.
+
+  - description: "Task 2: Implement TTLLRUCache algorithm"
+    vars:
+      taskId: lru_ttl_cache
+      standalonePrompt: |
+        Inspect cache.mjs in the current working directory and implement TTLLRUCache(capacity, nowFn) directly in cache.mjs.
+        Requirements:
+        - Throw RangeError if capacity <= 0 or not a positive integer.
+        - Use O(1) Map-based LRU ordering.
+        - set(key, value, ttlMs = 0): ttlMs <= 0 means no expiration; otherwise expires when nowFn() >= createdAt + ttlMs. Updating an existing key refreshes recency and TTL without evicting another key. When at capacity before inserting a new key, purge expired entries first; if still full, evict the least-recently-used entry.
+        - get(key): if missing or expired (delete expired), increment misses and return undefined; otherwise refresh recency, increment hits, and return value.
+        - has(key): return false (and delete) if expired; true if live (does not need to increment hits/misses).
+        - purgeExpired(): delete all expired entries and return the count removed.
+        - stats(): return { hits, misses, size } where size is current live entry count (excluding expired).
+        Verify with a quick node sanity check, then reply DONE.
+      bridgeSpecPrompt: |
+        Overwrite cache.mjs in the current working directory with this exact Map-based `TTLLRUCache` implementation (no extra exploration needed):
+        - constructor(capacity = 100, nowFn = () => Date.now()): validate `if (!Number.isInteger(capacity) || capacity <= 0) throw new RangeError("capacity must be > 0")`; init `this.map = new Map()`, `this.hits = 0`, `this.misses = 0`.
+        - Helper `_isExpired(entry, now)`: `return entry.expiresAt !== null && now >= entry.expiresAt;`.
+        - `get(key)`: look up in map; if missing -> `this.misses++; return undefined;`; if expired -> `this.map.delete(key); this.misses++; return undefined;`; else delete+re-insert in map to mark MRU, `this.hits++`, return `entry.value`.
+        - `has(key)`: if missing return false; if expired delete and return false; else return true.
+        - `purgeExpired()`: iterate entries, delete expired, return removed count.
+        - `set(key, value, ttlMs = 0)`: `const expiresAt = ttlMs > 0 ? this.nowFn() + ttlMs : null;`; if `this.map.has(key)` delete key then set `{ value, expiresAt }`; else if `this.map.size >= this.capacity`, call `this.purgeExpired()`, and if still `>= this.capacity` delete `this.map.keys().next().value`; then set `{ value, expiresAt }`.
+        - `stats()`: call `this.purgeExpired()` and return `{ hits: this.hits, misses: this.misses, size: this.map.size }`.
+        Edit cache.mjs directly and reply DONE.
+
+  - description: "Task 3: Multi-file log analyzer debugging & feature addition"
+    vars:
+      taskId: multifile_logs
+      standalonePrompt: |
+        Inspect all files in the current working directory (parser.mjs, aggregator.mjs, report.mjs), fix all bugs, and add errorRate reporting:
+        1) parser.mjs: skip lines whose timestamp is not a valid Date (Number.isNaN(Date.parse(timestamp))) or where latencyMs/status is NaN or negative.
+        2) aggregator.mjs: fix percentile(values, p) so sorting is numeric ascending (not lexicographical), and count status >= 500 (including 500) as errors. Also add `errorRate` to each route object: `count === 0 ? 0 : Number((errors / count).toFixed(4))`.
+        3) report.mjs: add top-level `errorRate` to the returned report object: `totalRequests === 0 ? 0 : Number((totalErrors / totalRequests).toFixed(4))`.
+        Verify with a quick node check, then reply DONE.
+      bridgeSpecPrompt: |
+        Apply these exact 3 edits in the current working directory (no extra exploration needed):
+        1) parser.mjs: after parsing `latencyMs` and `status`, skip line if `Number.isNaN(Date.parse(timestamp)) || Number.isNaN(latencyMs) || latencyMs < 0 || Number.isNaN(status) || status < 0`.
+        2) aggregator.mjs:
+           - In `percentile`, change `[...values].sort()` to `[...values].sort((a, b) => a - b)`.
+           - In `aggregateByRoute`, change `if (e.status > 500)` to `if (e.status >= 500)`.
+           - Include `errorRate: b.count === 0 ? 0 : Number((b.errors / b.count).toFixed(4))` in each route result object.
+        3) report.mjs: add `errorRate: totalRequests === 0 ? 0 : Number((totalErrors / totalRequests).toFixed(4))` to the returned object.
+        Edit all 3 files directly and reply DONE.
