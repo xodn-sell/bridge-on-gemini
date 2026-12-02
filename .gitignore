@@ -9,6 +9,10 @@ bench/promptfoo-report.json
 bench/e2e-results.json
 bench/expanded-results.json
 bench/swebench-results.json
+bench/swebench-100file-results.json
+bench/uncapped-results.json
+bench/.swebench-runs-100/
+bench/.uncapped-runs/
 bench/run-hard3-and-merge.mjs
 bench/.runs-exp/
 bench/.swebench-cache/
