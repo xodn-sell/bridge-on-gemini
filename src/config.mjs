@@ -88,6 +88,32 @@ export function saveConfig(cfg) {
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
 }
 
+const BLOCKED_SEGMENTS = new Set([
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".kube",
+  ".docker",
+  "appdata",
+]);
+
+function assertNotSensitive(candidate) {
+  const parts = candidate.split(path.sep).map((s) => s.toLowerCase());
+  for (const seg of parts) {
+    if (BLOCKED_SEGMENTS.has(seg)) {
+      throw new Error(`Access denied: sensitive system/credential directory "${seg}" is blocked.`);
+    }
+  }
+  const joined = parts.join("/");
+  if (joined.includes("/.agents/private") || joined.endsWith("/gemini-agy-bridge/config.json") || joined.endsWith("/gemini-agy-bridge/logs/live-url.txt")) {
+    throw new Error(`Access denied: private credential file "${path.basename(candidate)}" is blocked.`);
+  }
+  const base = path.basename(candidate).toLowerCase();
+  if ((base === ".env" || (base.startsWith(".env.") && !base.endsWith(".example"))) || base === "id_rsa" || base === "id_ed25519") {
+    throw new Error(`Access denied: secret file "${base}" is blocked.`);
+  }
+}
+
 export function resolveAllowedPath(config, targetPath) {
   const roots = (config.allowedRoots || []).map((r) => path.resolve(r));
   if (roots.length === 0) {
@@ -111,6 +137,7 @@ export function resolveAllowedPath(config, targetPath) {
       `Access denied: "${candidate}" is outside allowedRoots (${roots.join(", ")})`
     );
   }
+  assertNotSensitive(candidate);
   return candidate;
 }
 
