@@ -3,6 +3,7 @@ config.json
 bin/
 logs/
 bench/.runs/
+bench/.runs-e2e/
 bench/results-metrics.jsonl
 bench/promptfoo-report.json
 media/keyframes/
