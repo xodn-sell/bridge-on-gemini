@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 /**
- * Unified health & status check (`npm run status`):
- * Verifies BOTH directions in one shot (no more "미검증" tunnel gaps):
- *   1) agy -> Gemini Web: global mcp_config.json + /bridge skill + Chrome/Edge profile
- *   2) Gemini Web -> agy (optional HTTP server): localhost:8787 + Cloudflare HTTPS tunnel + MCP initialize
+ * Fast parallel unified health & status check (`npm run status` / MCP `bridge_status`):
+ * Runs all checks concurrently with tight timeouts so `/bridge` responds in < 1 second.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -12,6 +10,7 @@ import { LOGS_DIR, loadConfig } from "./config.mjs";
 import { detectChromeBinary } from "./connect-chrome.mjs";
 
 export async function getUnifiedStatus() {
+  const t0 = Date.now();
   const cfg = loadConfig();
   const mcpConfigPath = path.join(os.homedir(), ".gemini", "config", "mcp_config.json");
   const skillPath = path.join(os.homedir(), ".gemini", "config", "skills", "bridge", "SKILL.md");
@@ -25,62 +24,51 @@ export async function getUnifiedStatus() {
     } catch {}
   }
 
-  let localHttpOk = false;
-  let allowedRoots = [];
-  try {
-    const r = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(3000) });
-    if (r.ok) {
-      const j = await r.json();
-      localHttpOk = Boolean(j.ok);
-      allowedRoots = j.allowedRoots || [];
-    }
-  } catch {}
-
   const liveUrlFile = path.join(LOGS_DIR, "live-url.txt");
   const liveUrl = fs.existsSync(liveUrlFile) ? fs.readFileSync(liveUrlFile, "utf8").trim() : null;
-  let tunnelHealthOk = false;
-  let tunnelMcpInitOk = false;
 
-  if (liveUrl && liveUrl.startsWith("https://")) {
-    try {
-      const healthUrl = liveUrl.replace(/\/mcp\/.*$/, "/health");
-      const hr = await fetch(healthUrl, { signal: AbortSignal.timeout(8000) });
-      tunnelHealthOk = hr.ok;
-    } catch {}
-    try {
-      const mr = await fetch(liveUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "initialize",
-          params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "status", version: "1.0" } },
-        }),
-        signal: AbortSignal.timeout(10000),
-      });
-      tunnelMcpInitOk = mr.ok;
-    } catch {}
-  }
-
-  let cdpRunning = false;
-  try {
-    const cr = await fetch(`http://127.0.0.1:${process.env.BRIDGE_CDP_PORT || 9222}/json/list`, { signal: AbortSignal.timeout(1500) });
-    cdpRunning = cr.ok;
-  } catch {}
+  const [localRes, cdpRes, tunnelHealthOk, tunnelMcpInitOk] = await Promise.all([
+    fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(1500) })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+    fetch(`http://127.0.0.1:${process.env.BRIDGE_CDP_PORT || 9222}/json/list`, { signal: AbortSignal.timeout(800) })
+      .then((r) => r.ok)
+      .catch(() => false),
+    liveUrl && liveUrl.startsWith("https://")
+      ? fetch(liveUrl.replace(/\/mcp\/.*$/, "/health"), { signal: AbortSignal.timeout(3000) })
+          .then((r) => r.ok)
+          .catch(() => false)
+      : Promise.resolve(false),
+    liveUrl && liveUrl.startsWith("https://")
+      ? fetch(liveUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "status", version: "1.0" } },
+          }),
+          signal: AbortSignal.timeout(3500),
+        })
+          .then((r) => r.ok)
+          .catch(() => false)
+      : Promise.resolve(false),
+  ]);
 
   return {
+    elapsedMs: Date.now() - t0,
     agyToGemini: {
       mcpConfigRegistered: agyMcpRegistered,
       mcpConfigPath,
       bridgeSkillInstalled: fs.existsSync(skillPath),
       chromeBinary: detectChromeBinary(),
       chromeProfileReady: fs.existsSync(chromeProfile),
-      chromeCdpActive: cdpRunning,
+      chromeCdpActive: cdpRes,
     },
     geminiToAgyHttp: {
-      localServerOk: localHttpOk,
-      allowedRoots,
+      localServerOk: Boolean(localRes?.ok),
+      allowedRoots: localRes?.allowedRoots || [],
       tunnelHealthOk,
       tunnelMcpInitOk,
       liveUrlPresent: Boolean(liveUrl),

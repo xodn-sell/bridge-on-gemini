@@ -235,27 +235,35 @@ ${contextText}`
     const curUrl = await cdp.eval("location.href");
     if (newChat || !curUrl.includes("gemini.google.com/app")) {
       await cdp.send("Page.navigate", { url: GEMINI_APP_URL });
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, 1500));
     }
 
-    // Wait for Gemini prompt editor (gives user up to 2 minutes to sign in on first run)
-    const loginDeadline = Date.now() + 120000;
+    // Fast check (max 10s): detect immediately if Google login screen is shown instead of hanging 120s!
+    const loginDeadline = Date.now() + 10000;
     let editorReady = false;
+    let needsLogin = false;
     while (Date.now() < loginDeadline) {
-      const found = await cdp.eval(`(() => {
+      const state = await cdp.eval(`(() => {
+        const href = location.href || "";
         const ed = document.querySelector("div.ql-editor[contenteditable='true'], rich-textarea [contenteditable='true'], [role='textbox'][contenteditable='true']");
-        return Boolean(ed && ed.getBoundingClientRect().height > 0);
+        const hasEditor = Boolean(ed && ed.getBoundingClientRect().height > 0);
+        const loginScreen = href.includes("accounts.google.com") || Boolean(document.querySelector("a[href*='ServiceLogin'], a[href*='accounts.google.com']"));
+        return { href, hasEditor, loginScreen };
       })()`);
-      if (found) {
+      if (state.hasEditor) {
         editorReady = true;
         break;
       }
-      await new Promise((r) => setTimeout(r, 1200));
+      if (state.loginScreen && Date.now() > loginDeadline - 6500) {
+        needsLogin = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 700));
     }
 
-    if (!editorReady) {
+    if (needsLogin || !editorReady) {
       throw new Error(
-        `Gemini chat input not found. Please sign into Google once in the Chrome window (${PROFILE_DIR}) and retry.`
+        `NEED_GOOGLE_LOGIN: Chrome 창을 열었습니다(${PROFILE_DIR}). 해당 Chrome 창에서 구글 계정 로그인을 딱 1번만 완료한 뒤 다시 요청해 주세요.`
       );
     }
 
@@ -304,7 +312,7 @@ ${contextText}`
     let stableTicks = 0;
 
     while (Date.now() < respDeadline) {
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, 800));
       const snap = await cdp.eval(`(() => {
         const nodes = [...document.querySelectorAll("model-response, message-content")];
         const latest = nodes.length > 0 ? nodes[nodes.length - 1] : null;
@@ -317,7 +325,7 @@ ${contextText}`
       if (snap.count > beforeCount && snap.text.length > 0) {
         if (!snap.isStreaming && snap.text === lastText) {
           stableTicks += 1;
-          if (stableTicks >= 3) break;
+          if (stableTicks >= 2) break;
         } else {
           stableTicks = 0;
           lastText = snap.text;
