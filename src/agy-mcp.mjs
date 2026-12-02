@@ -17,26 +17,92 @@ import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
 import { askGeminiWeb } from "./ask-gemini.mjs";
 import { getUnifiedStatus } from "./status.mjs";
 
-async function ensureLocalRelay() {
-  const cfg = loadConfig();
+function openInExistingBrowser(url) {
   try {
-    const r = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(800) });
-    if (r.ok) return;
-  } catch {}
-
-  try {
-    const logFd = fs.openSync(path.join(LOGS_DIR, "server-bg.log"), "a");
-    const child = spawn(process.execPath, [path.join(BRIDGE_ROOT, "src", "server.mjs")], {
-      cwd: BRIDGE_ROOT,
-      detached: true,
-      windowsHide: true,
-      stdio: ["ignore", logFd, logFd],
-    });
-    child.unref();
+    if (process.platform === "win32") {
+      // Delegate directly to Windows ShellExecute (ChromeHTML -> --single-argument),
+      // avoiding cmd.exe start quote/ampersand escaping issues and opening a tab in existing Chrome
+      const child = spawn("explorer.exe", [url], {
+        detached: true,
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      child.unref();
+    } else if (process.platform === "darwin") {
+      const child = spawn("open", [url], { detached: true, stdio: "ignore" });
+      child.unref();
+    } else {
+      const child = spawn("xdg-open", [url], { detached: true, stdio: "ignore" });
+      child.unref();
+    }
   } catch {}
 }
 
-ensureLocalRelay();
+function shouldAutoOpenNow(cooldownMs = 30000) {
+  if (process.env.BRIDGE_NO_AUTO_OPEN === "1") return false;
+  const stampFile = path.join(LOGS_DIR, "last-auto-open.txt");
+  try {
+    const prev = Number(fs.readFileSync(stampFile, "utf8").trim() || "0");
+    if (Date.now() - prev < cooldownMs) return false;
+  } catch {}
+  try {
+    fs.writeFileSync(stampFile, String(Date.now()), "utf8");
+  } catch {}
+  return true;
+}
+
+async function waitForRelayHealth(base, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`${base}/health`, { signal: AbortSignal.timeout(800) });
+      if (r.ok) return await r.json();
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return null;
+}
+
+async function ensureLocalRelayAndAutoOpen() {
+  const cfg = loadConfig();
+  const base = `http://${cfg.host}:${cfg.port}`;
+  let health = await waitForRelayHealth(base, 700);
+
+  if (!health) {
+    try {
+      const logFd = fs.openSync(path.join(LOGS_DIR, "server-bg.log"), "a");
+      const child = spawn(process.execPath, [path.join(BRIDGE_ROOT, "src", "server.mjs")], {
+        cwd: BRIDGE_ROOT,
+        detached: true,
+        windowsHide: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+      child.unref();
+    } catch {}
+    health = await waitForRelayHealth(base, 3000);
+  }
+
+  if (!shouldAutoOpenNow(30000)) return;
+
+  if (health?.chromeExtensionConnected) {
+    // Ask existing Chrome extension to activate/open the Gemini tab without duplicates
+    try {
+      const r = await fetch(`${base}/ext/open-gemini`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (r.ok) return;
+    } catch {}
+    openInExistingBrowser("https://gemini.google.com/app");
+  } else {
+    // Open 1-time setup helper inside existing Chrome (auto-redirects to Gemini once loaded)
+    openInExistingBrowser(`${base}/setup`);
+  }
+}
+
+ensureLocalRelayAndAutoOpen();
 
 const server = new McpServer({
   name: "gemini-planner",

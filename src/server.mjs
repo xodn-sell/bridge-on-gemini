@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import http from "node:http";
+import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { appendLog, loadConfig } from "./config.mjs";
+import { BRIDGE_ROOT, appendLog, loadConfig } from "./config.mjs";
 import { registerBridgeTools } from "./tools.mjs";
 
 const config = loadConfig();
@@ -105,6 +106,107 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (url.pathname === "/setup" && req.method === "GET") {
+    if (!isLocalDirectRequest(req)) {
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Forbidden: localhost only");
+      return;
+    }
+    const extDir = path.join(BRIDGE_ROOT, "extension");
+    const extDirEsc = extDir.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const extDirJson = JSON.stringify(extDir);
+    const html = `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Gemini ↔ AGY Bridge 연결</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0f17; color: #e6edf3; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .card { width: 100%; max-width: 620px; background: #131a26; border: 1px solid #263247; border-radius: 16px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,.45); }
+  .badge { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; background: #1e293b; color: #93c5fd; margin-bottom: 16px; }
+  .badge.ok { background: #064e3b; color: #6ee7b7; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #60a5fa; animation: pulse 1.4s infinite; }
+  .badge.ok .dot { background: #34d399; animation: none; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  h1 { margin: 0 0 8px; font-size: 22px; letter-spacing: -0.02em; }
+  p { margin: 0 0 20px; color: #94a3b8; line-height: 1.55; font-size: 14px; }
+  .steps { display: grid; gap: 12px; margin-bottom: 20px; }
+  .step { background: #0d131d; border: 1px solid #1f2b3e; border-radius: 12px; padding: 14px 16px; }
+  .step-title { font-weight: 600; font-size: 14px; margin-bottom: 8px; color: #f1f5f9; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  code { flex: 1; display: block; background: #070b12; border: 1px solid #1e293b; border-radius: 8px; padding: 9px 12px; font-size: 13px; color: #7dd3fc; overflow-x: auto; white-space: nowrap; }
+  button, a.btn { cursor: pointer; border: 0; border-radius: 8px; padding: 9px 14px; font-size: 13px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; transition: .15s; }
+  .copy { background: #2563eb; color: #fff; white-space: nowrap; }
+  .copy:hover { background: #1d4ed8; }
+  .copy.done { background: #059669; }
+  .footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid #1f2b3e; }
+  .ghost { background: #1e293b; color: #e2e8f0; }
+  .ghost:hover { background: #334155; }
+  .hint { font-size: 12px; color: #64748b; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div id="badge" class="badge"><span class="dot"></span><span id="statusText">기존 크롬 확장 프로그램 연결 대기 중...</span></div>
+    <h1>기존 크롬에서 바로 Gemini 연결하기 (최초 1회)</h1>
+    <p>새 크롬 창이나 재로그인 없이, 지금 켜두신 크롬의 Gemini 웹 채팅을 <code>agy</code>에서 자동 호출합니다. 아래 10초 설정이 끝나면 이 탭이 자동으로 Gemini로 이동합니다.</p>
+    <div class="steps">
+      <div class="step">
+        <div class="step-title">1. 새 탭 주소창에 붙여넣고 우측 상단 <b>개발자 모드</b> 켜기</div>
+        <div class="row">
+          <code>chrome://extensions</code>
+          <button class="copy" onclick="copyText('chrome://extensions', this)">주소 복사</button>
+        </div>
+      </div>
+      <div class="step">
+        <div class="step-title">2. <b>압축해제된 확장 프로그램을 로드합니다</b> 클릭 → 아래 폴더 선택</div>
+        <div class="row">
+          <code>${extDirEsc}</code>
+          <button class="copy" onclick="copyText(${extDirJson}, this)">경로 복사</button>
+        </div>
+      </div>
+    </div>
+    <div class="footer">
+      <span class="hint">연결 감지 시 자동으로 gemini.google.com/app 으로 이동합니다.</span>
+      <a class="btn ghost" href="https://gemini.google.com/app">Gemini 바로 열기 →</a>
+    </div>
+  </div>
+<script>
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const prev = btn.textContent;
+    btn.textContent = "복사됨!";
+    btn.classList.add("done");
+    setTimeout(() => { btn.textContent = prev; btn.classList.remove("done"); }, 1400);
+  } catch {
+    prompt("복사해서 사용하세요:", text);
+  }
+}
+async function pollHealth() {
+  try {
+    const r = await fetch("/health", { cache: "no-store" });
+    const d = await r.json();
+    if (d && d.chromeExtensionConnected) {
+      document.getElementById("badge").classList.add("ok");
+      document.getElementById("statusText").textContent = "연결 완료! Gemini 채팅으로 이동합니다...";
+      setTimeout(() => { window.location.href = "https://gemini.google.com/app"; }, 700);
+      return;
+    }
+  } catch {}
+  setTimeout(pollHealth, 1500);
+}
+pollHealth();
+</script>
+</body>
+</html>`;
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(html);
+    return;
+  }
+
   // ── Localhost-only Chrome Extension Relay (/ext/*) ────────────────
   if (url.pathname.startsWith("/ext/")) {
     if (!isLocalDirectRequest(req)) {
@@ -191,6 +293,28 @@ const server = http.createServer(async (req, res) => {
       const result = await resultPromise;
       res.writeHead(result.ok ? 200 : 500, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ...result, elapsedMs: Date.now() - t0 }));
+      return;
+    }
+
+    if (url.pathname === "/ext/open-gemini" && req.method === "POST") {
+      if (Date.now() - lastExtensionSeen >= 35000) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, reason: "extension_not_connected" }));
+        return;
+      }
+      const id = crypto.randomUUID();
+      const resultPromise = new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          jobResolvers.delete(id);
+          resolve({ ok: false, error: "Timed out opening Gemini tab." });
+        }, 6000);
+        jobResolvers.set(id, { resolve, timer });
+      });
+      pendingJobs.push({ id, type: "open_gemini" });
+      dispatchNextJob();
+      const result = await resultPromise;
+      res.writeHead(result.ok ? 200 : 500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(result));
       return;
     }
   }

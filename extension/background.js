@@ -142,6 +142,30 @@ async function pageExecutePrompt(promptText, timeoutMs) {
 }
 
 async function handleJob(job) {
+  if (job.type === "open_gemini") {
+    try {
+      const tab = await findOrOpenGeminiTab(false);
+      await chrome.tabs.update(tab.id, { active: true });
+      if (tab.windowId) {
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+      }
+      await fetch(`${BRIDGE_BASE}/ext/result`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...BRIDGE_HEADERS },
+        body: JSON.stringify({ id: job.id, ok: true, opened: true }),
+      });
+    } catch (err) {
+      try {
+        await fetch(`${BRIDGE_BASE}/ext/result`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...BRIDGE_HEADERS },
+          body: JSON.stringify({ id: job.id, ok: false, error: err?.message || String(err) }),
+        });
+      } catch {}
+    }
+    return;
+  }
+
   // Keep MV3 service worker alive while executeScript awaits Gemini streaming (up to 180s)
   const keepAlive = setInterval(() => {
     try { chrome.runtime.getPlatformInfo(() => {}); } catch {}
