@@ -6,6 +6,8 @@ bench/.runs/
 bench/.runs-e2e/
 bench/results-metrics.jsonl
 bench/promptfoo-report.json
+bench/e2e-results.json
+bench/run-hard3-and-merge.mjs
 media/keyframes/
 media/*.sheet.png
 media/v2-preview.*

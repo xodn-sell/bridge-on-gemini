@@ -78,9 +78,10 @@ const checks = [
     let secondRan = false;
     const p1 = q.add(async () => { await sleep(40); return 1; });
     const p2 = q.add(async () => { secondRan = true; return 2; }, { signal: ac.signal });
+    const p2Check = assert.rejects(p2);
     ac.abort();
     assert.equal(await p1, 1);
-    await assert.rejects(p2);
+    await p2Check;
     assert.equal(secondRan, false);
   }],
   ["stats reports completed, failed, active, pending", async () => {
