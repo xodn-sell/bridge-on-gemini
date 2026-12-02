@@ -9,33 +9,63 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
 import { askGeminiWeb } from "./ask-gemini.mjs";
+import { detectChromeBinary } from "./connect-chrome.mjs";
 import { getUnifiedStatus } from "./status.mjs";
 
-async function ensureLocalRelayRunning() {
-  const cfg = loadConfig();
+function isDefaultChromeRunning() {
   try {
-    const r = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(800) });
-    if (r.ok) return;
-  } catch {}
-  try {
-    const logFd = fs.openSync(path.join(LOGS_DIR, "server-bg.log"), "a");
-    const child = spawn(process.execPath, [path.join(BRIDGE_ROOT, "src", "server.mjs")], {
-      cwd: BRIDGE_ROOT,
-      detached: true,
-      windowsHide: true,
-      stdio: ["ignore", logFd, logFd],
-    });
-    child.unref();
-  } catch {}
+    if (process.platform === "win32") {
+      const r = spawnSync("tasklist", ["/FI", "IMAGENAME eq chrome.exe", "/NH"], { encoding: "utf8", windowsHide: true });
+      return /chrome\.exe/i.test(r.stdout || "");
+    }
+    const r = spawnSync("pgrep", ["-x", process.platform === "darwin" ? "Google Chrome" : "chrome"], { encoding: "utf8" });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
 }
 
-ensureLocalRelayRunning();
+async function ensureLocalRelayAndExistingChrome() {
+  const cfg = loadConfig();
+  let health = null;
+  try {
+    const r = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(800) });
+    if (r.ok) health = await r.json();
+  } catch {}
+
+  if (!health?.ok) {
+    try {
+      const logFd = fs.openSync(path.join(LOGS_DIR, "server-bg.log"), "a");
+      const child = spawn(process.execPath, [path.join(BRIDGE_ROOT, "src", "server.mjs")], {
+        cwd: BRIDGE_ROOT,
+        detached: true,
+        windowsHide: true,
+        stdio: ["ignore", logFd, logFd],
+      });
+      child.unref();
+    } catch {}
+  }
+
+  // If user's normal Chrome is NOT running yet, launch their EXISTING default Chrome profile
+  // (NEVER --user-data-dir blank profile, NEVER a duplicate window if Chrome is already open!)
+  if (process.env.BRIDGE_AUTO_CHROME !== "0" && !health?.chromeExtensionConnected && !isDefaultChromeRunning()) {
+    const bin = detectChromeBinary();
+    if (bin) {
+      try {
+        const child = spawn(bin, ["https://gemini.google.com/app"], { detached: true, stdio: "ignore" });
+        child.unref();
+      } catch {}
+    }
+  }
+}
+
+ensureLocalRelayAndExistingChrome();
 
 const server = new McpServer({
   name: "gemini-planner",

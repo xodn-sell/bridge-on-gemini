@@ -8,7 +8,12 @@ async function findOrOpenGeminiTab(newChat) {
   let tab = tabs.find((t) => t.url && t.url.includes("gemini.google.com/app")) || tabs[0];
 
   if (!tab) {
-    tab = await chrome.tabs.create({ url: GEMINI_URL, active: false });
+    const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
+    tab = await chrome.tabs.create({
+      ...(win?.id ? { windowId: win.id } : {}),
+      url: GEMINI_URL,
+      active: false,
+    });
     await waitForTabComplete(tab.id, 15000);
   } else if (newChat) {
     await chrome.tabs.update(tab.id, { url: GEMINI_URL });
