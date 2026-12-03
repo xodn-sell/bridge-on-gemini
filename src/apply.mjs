@@ -266,8 +266,8 @@ console.log(`1) (Recommended, Chrome 144+) Open your EXISTING logged-in Chrome:`
 console.log(`     chrome://inspect/#remote-debugging -> check "Enable remote debugging"`);
 console.log(`   (Zero extension install, zero second Chrome window, zero re-login!)`);
 console.log(`   [Fallback for Chrome <= 143] chrome://extensions -> Developer mode -> Load unpacked: ${extDir}`);
-console.log(`2) Open a new agy session and invoke "/bridge" whenever you want Gemini Planner.`);
-console.log(`   (Strict opt-in: ordinary chats without /bridge never trigger the bridge.)`);
+console.log(`2) Open a new agy session -> "ask_gemini_planner" & "/bridge" are ON by default.`);
+console.log(`   (6 inefficient scenarios are auto-excluded; use "/bridge off" anytime.)`);
 console.log(`3) Verify anytime: npm run status`);
 console.log(`=====================================================\n`);
 

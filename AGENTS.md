@@ -12,7 +12,7 @@ npm run apply
 What `npm run apply` automatically configures:
 1. Registers the local Stdio MCP server **`gemini-planner`** (`src/agy-mcp.mjs`) inside `~/.gemini/config/mcp_config.json` (merged safely without overwriting existing servers).
    - Every new `agy` session natively gains **`ask_gemini_planner`** (packs local code context with 0 extra `agy` turns → sends to `https://gemini.google.com/app` via the user's EXISTING logged-in Chrome → returns Gemini's architecture/patch spec directly to `agy`) and **`bridge_status`**.
-2. Installs the global **`/bridge` skill** (`~/.gemini/config/skills/bridge/SKILL.md`) with **strict opt-in via `/bridge` (default OFF in ordinary chats) + automatic exclusion of 6 inefficient scenarios**. Does NOT overwrite the user's `~/.gemini/GEMINI.md`.
+2. Installs the global **`/bridge` skill** (`~/.gemini/config/skills/bridge/SKILL.md`) with **default ON + automatic OFF for 6 inefficient scenarios**. Does NOT overwrite the user's `~/.gemini/GEMINI.md`.
 
 ## Step 2: Verify Everything in One Command
 ```bash
