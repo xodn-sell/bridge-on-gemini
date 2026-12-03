@@ -69,18 +69,27 @@ async function ensureLocalRelayAndAutoOpen() {
 
   if (health?.chromeAutoConnectAvailable) {
     // Trigger Chrome's native 1-click "Allow remote debugging" prompt on existing Chrome (no extension!).
-    // The relay dedupes concurrent attempts (one dialog) and brings Chrome forward if the dialog is pending.
     if (health.chromeNativeConnecting) return;
-    const attempt = fetch(`${base}/chrome/connect`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ timeoutMs: 60000 }),
-      signal: AbortSignal.timeout(65000),
-    }).then((r) => r.json()).catch(() => null);
+    const tryConnect = () =>
+      fetch(`${base}/chrome/connect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ timeoutMs: 60000 }),
+        signal: AbortSignal.timeout(65000),
+      }).then((r) => r.json()).catch(() => null);
+
+    const attempt = tryConnect();
     const quick = await Promise.race([attempt, new Promise((r) => setTimeout(() => r("pending"), 2000))]);
-    // Still pending = Chrome is showing its Allow dialog. An instant failure = stale DevToolsActivePort
-    // (Chrome closed / remote debugging off) -> fall through to the extension / setup helper below.
     if (quick === "pending" || quick?.ok) return;
+
+    // Chrome had no visible window (background tray only -> 403 Connection rejected) or wasn't open yet.
+    // Open normal logged-in Chrome to Gemini first, then retry native connect so the Allow dialog can appear.
+    if (shouldAutoOpenNow(30000)) {
+      openInExistingBrowser("https://gemini.google.com/app");
+      await new Promise((r) => setTimeout(r, 2500));
+      tryConnect();
+    }
+    return;
   }
 
   if (health?.chromeExtensionConnected) {
