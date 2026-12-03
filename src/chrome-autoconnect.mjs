@@ -491,21 +491,28 @@ class NativeChromeAutoConnect {
             `(() => {
               const all = document.querySelectorAll("model-response");
               const last = all[all.length - 1];
-              // Read only the answer body: the wrapper also holds "thinking"/loading labels that look stable.
-              const body = last && last.querySelector("message-content, .model-response-text, .markdown");
+              // Strictly read the final answer body — NEVER grab .markdown inside <model-thoughts>!
+              let body = last && last.querySelector("message-content .markdown, message-content .model-response-text, message-content");
+              if (!body && last) {
+                body = [...last.querySelectorAll(".model-response-text, .markdown")].find((el) => !el.closest("model-thoughts"));
+              }
               const text = body ? (body.innerText || "").trim() : "";
-              const stopBtn = document.querySelector("button.send-button.stop, button[aria-label*='중지'], button[aria-label*='Stop'], button.stop-button");
-              const isStreaming = Boolean(stopBtn && stopBtn.getBoundingClientRect().width > 0);
+              const stopBtn = document.querySelector("button.send-button.stop, button[aria-label*='중지'], button[aria-label*='Stop'], button.stop-button, button:has(mat-icon[fonticon='stop'])");
+              const busyEl = last && [...last.querySelectorAll("mat-progress-spinner, .thinking-indicator, [aria-busy='true']")].find((el) => el.getBoundingClientRect().width > 0);
+              const actionEl = last && [...last.querySelectorAll("message-actions button, button[aria-label*='복사'], button[aria-label*='Copy']")].find((el) => el.getBoundingClientRect().width > 0);
+              const hasActions = Boolean(actionEl);
+              const isStreaming = Boolean((stopBtn && stopBtn.getBoundingClientRect().width > 0) || busyEl);
               const draft = (document.querySelector(${JSON.stringify(EDITOR_SELECTOR)})?.innerText || "").trim().length;
-              return { count: all.length, text, isStreaming, draft };
+              return { count: all.length, text, isStreaming, hasActions, draft };
             })()`
           ).catch(() => null);
           if (!state) continue;
 
           if (state.count > beforeCount && state.text) {
+            const neededTicks = state.hasActions ? 2 : (state.text.length < 300 ? 4 : 3);
             if (!state.isStreaming && state.text === lastText) {
               stableTicks += 1;
-              if (stableTicks >= 2) break;
+              if (stableTicks >= neededTicks) break;
             } else {
               stableTicks = 0;
               lastText = state.text;

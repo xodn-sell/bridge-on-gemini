@@ -47,7 +47,7 @@ function extractQueryKeywords(queryText) {
   }
   for (const m of queryText.matchAll(/\b([A-Za-z_][A-Za-z0-9_]{3,35})\b/g)) {
     const w = m[1];
-    if (/^(the|that|this|with|from|should|would|could|where|which|about|issue|error|after|before|value|return|using|please|check|explain|design|review|code|file|files|project|tests?)$/i.test(w)) {
+    if (/^(the|that|this|with|from|should|would|could|where|which|about|issue|error|after|before|value|return|using|please|check|explain|design|review|code|file|files|project|tests?|diagnose|root|cause|real|write|concise|exact|patch|specification|path|function|change|antigravity|apply|directly|python|sympy|flask|seaborn)$/i.test(w)) {
       continue;
     }
     syms.add(w);

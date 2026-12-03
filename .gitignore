@@ -13,6 +13,14 @@ bench/swebench-100file-results.json
 bench/uncapped-results.json
 bench/.swebench-runs-100/
 bench/.uncapped-runs/
+bench/.expanded10-runs/
+bench/.expanded20-runs/
+bench/.preflight30-tmp/
+bench/.real-chrome-verify/
+bench/.real-chrome-20-runs/
+bench/expanded20-results.json
+bench/real-chrome-verify-results.json
+bench/real-chrome-20-results.json
 bench/run-hard3-and-merge.mjs
 bench/.runs-exp/
 bench/.swebench-cache/
