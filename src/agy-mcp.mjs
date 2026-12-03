@@ -109,7 +109,8 @@ async function ensureLocalRelayAndAutoOpen() {
   // Never auto-open the /setup instruction page in the user's Chrome.
 }
 
-ensureLocalRelayAndAutoOpen();
+// Strict opt-in: do NOT launch Chrome or connect on agy startup.
+// Only ensure the local relay / Chrome connection lazily when /bridge explicitly invokes a tool.
 
 const server = new McpServer({
   name: "gemini-planner",
@@ -119,9 +120,9 @@ const server = new McpServer({
 server.registerTool(
   "ask_gemini_planner",
   {
-    title: "Ask Gemini Web Chat (Existing Chrome Planner)",
+    title: "Ask Gemini Web Chat (Existing Chrome Planner — /bridge only)",
     description:
-      "Packs local workspace code context without extra agy file-read turns and sends an architecture, exploration, code-review, or bug-diagnosis question to the user's EXISTING logged-in Chrome (gemini.google.com/app) via the local Chrome extension or existing CDP port. Skip for 1-2 line edits, >3-turn live debugging, already-read files, local media/browser tools, or sensitive secrets.",
+      "ONLY call when the user explicitly invokes the /bridge skill. NEVER call automatically in ordinary conversations without /bridge. Packs local workspace code context and sends an architecture, exploration, code-review, or bug-diagnosis question to the user's EXISTING logged-in Chrome (gemini.google.com/app). Skip for 1-2 line edits, >3-turn live debugging, already-read files, local media/browser tools, or sensitive secrets.",
     inputSchema: {
       question: z.string().min(3).describe("The design, code-review, or bug-diagnosis question for Gemini Planner."),
       workspace: z.string().optional().describe("Absolute path to the project folder to pack automatically."),
@@ -131,6 +132,7 @@ server.registerTool(
   },
   async ({ question, workspace, files, new_chat }) => {
     try {
+      await ensureLocalRelayAndAutoOpen();
       const res = await askGeminiWeb({
         question,
         workspace: workspace || null,
@@ -157,9 +159,9 @@ server.registerTool(
 server.registerTool(
   "bridge_status",
   {
-    title: "Check Full Gemini-AGY Bridge Status",
+    title: "Check Full Gemini-AGY Bridge Status (/bridge only)",
     description:
-      "Verifies global agy MCP registration, /bridge skill, Existing-Chrome extension connection, local relay health, and optional Cloudflare tunnel in one call.",
+      "ONLY call when the user explicitly invokes /bridge or asks for bridge status. NEVER call automatically in ordinary conversations. Verifies global agy MCP registration, /bridge skill, existing Chrome connection, local relay health, and optional Cloudflare tunnel.",
     inputSchema: {},
   },
   async () => {
