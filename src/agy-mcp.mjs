@@ -83,10 +83,9 @@ async function ensureLocalRelayAndAutoOpen() {
     if (quick === "pending" || quick?.ok) return;
   }
 
-  if (!shouldAutoOpenNow(30000)) return;
-
   if (health?.chromeExtensionConnected) {
     // Ask existing Chrome extension to activate/open the Gemini tab without duplicates
+    if (!shouldAutoOpenNow(30000)) return;
     try {
       const r = await fetch(`${base}/ext/open-gemini`, {
         method: "POST",
@@ -97,10 +96,8 @@ async function ensureLocalRelayAndAutoOpen() {
       if (r.ok) return;
     } catch {}
     openInExistingBrowser("https://gemini.google.com/app");
-  } else {
-    // Open 1-time setup helper inside existing Chrome
-    openInExistingBrowser(`${base}/setup`);
   }
+  // Never auto-open the /setup instruction page in the user's Chrome.
 }
 
 ensureLocalRelayAndAutoOpen();
