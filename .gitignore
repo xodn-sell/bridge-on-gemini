@@ -21,6 +21,7 @@ media/keyframes/
 media/*.sheet.png
 media/v2-preview.*
 media/reels-preview.*
+media/gemini-agy-bridge-reels-*.mp4
 video/
 .env
 .env.*

@@ -142,7 +142,7 @@ description: >-
 - **\`/bridge ask <질문>\`** (또는 설계·원인 분석 작업 시 자동):
   - MCP 도구 \`ask_gemini_planner({ workspace, question })\`를 직접 호출한다. (MCP 미로드 시 \`npm --prefix "${bridgeRoot}" run ask-gemini -- --workspace "<경로>" --prompt "<질문>"\`)
 - **\`/bridge status\`** (또는 인자 없는 \`/bridge\`):
-  - MCP 도구 \`bridge_status\` 또는 \`npm --prefix "${bridgeRoot}" run status\` 실행 (로컬 MCP + Chrome 프로필 + HTTP 브릿지 + 외부 Cloudflare 터널까지 한 번에 검증)
+  - MCP 도구 \`bridge_status\` 또는 \`npm --prefix "${bridgeRoot}" run status\` 실행 (로컬 MCP + 기존 Chrome 144+ 네이티브 연결 + HTTP 브릿지 + 외부 Cloudflare 터널까지 한 번에 검증)
 - **\`/bridge on\`**: \`npm --prefix "${bridgeRoot}" run apply -- --with-http --no-open\`
 - **\`/bridge off\`**:
 ${stopCmd}
@@ -189,7 +189,7 @@ function installGlobalBridgeSkill() {
     } catch {}
   }
   if (written.length > 0) {
-    console.log(`[apply] Installed global /bridge skill (agy-first, default ON, 6 auto-OFF rules):`);
+    console.log(`[apply] Installed global /bridge skill (default ON, 6 inefficient cases auto-OFF):`);
     for (const w of written) console.log(`        ${w}`);
   }
 }
@@ -233,7 +233,10 @@ async function ensureLocalRelayRunning(cfg) {
     const r = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(1200) });
     if (r.ok) {
       const j = await r.json();
-      console.log(`[apply] Local relay server running on http://${cfg.host}:${cfg.port} (Chrome extension connected: ${Boolean(j.chromeExtensionConnected)})`);
+      console.log(
+        `[apply] Local relay server running on http://${cfg.host}:${cfg.port} ` +
+        `(Chrome native connected: ${Boolean(j.chromeNativeConnected)}, extension: ${Boolean(j.chromeExtensionConnected)})`
+      );
       return;
     }
   } catch {}
@@ -259,12 +262,13 @@ await ensureLocalRelayRunning(config);
 const extDir = path.join(BRIDGE_ROOT, "extension");
 console.log(`\n=====================================================`);
 console.log(`AGY -> EXISTING CHROME GEMINI BRIDGE READY!`);
-console.log(`1) Open your EXISTING logged-in Chrome -> chrome://extensions`);
-console.log(`2) Turn on "Developer mode" -> "Load unpacked" -> select:`);
-console.log(`     ${extDir}`);
-console.log(`   (Zero second Chrome window, zero re-login! Syncs automatically.)`);
-console.log(`3) Open a new agy session -> "ask_gemini_planner" & "/bridge" are active.`);
-console.log(`4) Verify anytime: npm run status`);
+console.log(`1) (Recommended, Chrome 144+) Open your EXISTING logged-in Chrome:`);
+console.log(`     chrome://inspect/#remote-debugging -> check "Enable remote debugging"`);
+console.log(`   (Zero extension install, zero second Chrome window, zero re-login!)`);
+console.log(`   [Fallback for Chrome <= 143] chrome://extensions -> Developer mode -> Load unpacked: ${extDir}`);
+console.log(`2) Open a new agy session and invoke "/bridge" whenever you want Gemini Planner.`);
+console.log(`   (Strict opt-in: ordinary chats without /bridge never trigger the bridge.)`);
+console.log(`3) Verify anytime: npm run status`);
 console.log(`=====================================================\n`);
 
 // 2. Optional reverse HTTP MCP server + Cloudflare tunnel (for Gemini Web -> agy)
