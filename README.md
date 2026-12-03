@@ -21,7 +21,9 @@
 https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 보고 내 PC에 설치하고 적용해 줘.
 ```
 
-> - **기존 Chrome 그대로 연결 (새 크롬 창·재로그인 없음!)**: `npm run apply`로 `agy` 전역 MCP(`gemini-planner`) + `/bridge` 스킬 + 로컬 릴레이를 설치한 뒤, **이미 로그인된 기존 Chrome**의 `chrome://extensions` → 개발자 모드 → **`extension/` 폴더**를 딱 1번만 로드하면 끝입니다. (Edge·Brave 등 모든 크로미움 브라우저 지원 · 소비자용 웹 UI 연동은 개인 실험용 워크플로우입니다.)
+> - **기존 Chrome 그대로 연결 · 공식 보안 승인 (새 크롬 창·재로그인·쿠키 탈취 없음!)**:
+>   - **① Chrome 144+ 네이티브 연결 (권장 · 확장 설치 불필요)**: 이미 로그인된 기존 Chrome에서 `chrome://inspect/#remote-debugging` → **원격 디버깅 사용** 체크 1회만으로 연결됩니다. 브릿지 서버가 keepalive로 연결을 유지하며, Chrome 공식 보안 정책상 **Chrome을 완전히 껐다 다시 켰을 때만 "원격 디버깅 허용" 1클릭**이 필요합니다.
+>   - **② 내장 확장 1회 로드 (선택 · 재시작해도 클릭 0번)**: Chrome 143 이하이거나 재시작 시 1클릭조차 없애고 싶다면, 기존 Chrome의 `chrome://extensions` → 개발자 모드 → **`extension/` 폴더**를 1회 로드하면 영구 자동 연결됩니다. *(소비자용 웹 UI 연동은 개인 실험용 워크플로우입니다.)*
 > - **비효율 6구간 자동 제외(OFF)**: 1~2줄 수정·3회 초과 디버깅·이미 읽은 파일·로컬 미디어/브라우저·민감 파일·대규모 반복 편집은 매번 끄지 않아도 로컬 `agy` 단독으로 직행합니다.
 > - **양방향 지원 (선택)**: 반대로 Gemini 웹/데스크톱 앱(`Alt+G`)에서 로컬 `agy`를 부르고 싶을 때는 `npm run apply -- --with-http --open`으로 HTTPS MCP 커넥터도 함께 켤 수 있습니다.
 
