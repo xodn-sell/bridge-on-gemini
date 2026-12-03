@@ -56,14 +56,18 @@ export async function getUnifiedStatus() {
       : Promise.resolve(false),
   ]);
 
+  const nativeConnected = Boolean(localRes?.chromeNativeConnected);
+  const nativeAvailable = Boolean(localRes?.chromeAutoConnectAvailable);
   const extConnected = Boolean(localRes?.chromeExtensionConnected);
   const stage = !agyMcpRegistered
     ? "MCP_NOT_REGISTERED (run: npm run apply)"
     : !localRes?.ok
       ? "LOCAL_RELAY_OFF (run: npm run apply)"
-      : !extConnected && !cdpRes
-        ? "EXTENSION_NOT_LOADED (Chrome -> chrome://extensions -> Load unpacked: extension/)"
-        : "READY";
+      : nativeConnected || extConnected || cdpRes
+        ? "READY"
+        : nativeAvailable
+          ? "READY_ON_ALLOW (Chrome DevToolsActivePort active — click Allow on first call)"
+          : "CHROME_NOT_CONNECTED (Chrome -> chrome://inspect/#remote-debugging -> Enable remote debugging)";
 
   return {
     stage,
@@ -72,6 +76,9 @@ export async function getUnifiedStatus() {
       mcpConfigRegistered: agyMcpRegistered,
       mcpConfigPath,
       bridgeSkillInstalled: fs.existsSync(skillPath),
+      chromeAutoConnectAvailable: nativeAvailable,
+      chromeNativeConnected: nativeConnected,
+      chromeNativeLastError: localRes?.chromeNativeLastError || null,
       existingChromeExtensionConnected: extConnected,
       existingChromeCdpActive: cdpRes,
       chromeBinary: detectChromeBinary(),

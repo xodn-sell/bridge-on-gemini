@@ -4,6 +4,7 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { BRIDGE_ROOT, appendLog, loadConfig } from "./config.mjs";
+import { chromeAutoConnect } from "./chrome-autoconnect.mjs";
 import { registerBridgeTools } from "./tools.mjs";
 
 const config = loadConfig();
@@ -68,12 +69,12 @@ const server = http.createServer(async (req, res) => {
     });
   }
 
-  // Strict Origin check on /ext/* (block arbitrary websites from calling localhost relay!)
+  // Strict Origin check on /ext/* and /chrome/* (block arbitrary websites from calling localhost relay!)
   const origin = req.headers["origin"] || "";
-  if (url.pathname.startsWith("/ext/")) {
-    if (origin && !origin.startsWith("chrome-extension://")) {
+  if (url.pathname.startsWith("/ext/") || url.pathname.startsWith("/chrome/")) {
+    if (origin && !origin.startsWith("chrome-extension://") && !origin.startsWith("http://127.0.0.1:")) {
       res.writeHead(403, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: "Forbidden origin for /ext/*" }));
+      res.end(JSON.stringify({ error: "Forbidden origin" }));
       return;
     }
     if (origin) res.setHeader("Access-Control-Allow-Origin", origin);
@@ -94,16 +95,80 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === "/health") {
+    const native = chromeAutoConnect.getStatus();
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
         ok: true,
         service: "gemini-agy-bridge",
         allowedRoots: config.allowedRoots,
+        chromeAutoConnectAvailable: native.available,
+        chromeNativeConnected: native.connected,
+        chromeNativeConnecting: native.connecting,
+        chromeNativeLastError: native.lastError,
         chromeExtensionConnected: Date.now() - lastExtensionSeen < 35000,
       })
     );
     return;
+  }
+
+  // ── Localhost-only Chrome 144+ Native Auto-Connect (/chrome/*) ────────
+  if (url.pathname.startsWith("/chrome/")) {
+    if (!isLocalDirectRequest(req)) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Forbidden: localhost only" }));
+      return;
+    }
+
+    if (url.pathname === "/chrome/connect" && req.method === "POST") {
+      let body = {};
+      try { body = (await readJsonBody(req)) || {}; } catch {}
+      const result = await chromeAutoConnect.connect(Number(body.timeoutMs || 60000), {
+        foreground: body.foreground !== false,
+      });
+      res.writeHead(result.ok ? 200 : 503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(result));
+      return;
+    }
+
+    if (url.pathname === "/chrome/open-gemini" && req.method === "POST") {
+      try {
+        const result = await chromeAutoConnect.openGeminiTab();
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(503, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+      }
+      return;
+    }
+
+    if (url.pathname === "/chrome/ask" && req.method === "POST") {
+      let body;
+      try { body = await readJsonBody(req); } catch {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "Invalid JSON" }));
+        return;
+      }
+      if (!body?.prompt) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "prompt is required" }));
+        return;
+      }
+      try {
+        const result = await chromeAutoConnect.askGemini({
+          prompt: body.prompt,
+          newChat: body.newChat !== false,
+          timeoutMs: Number(body.timeoutMs || 180000),
+        });
+        res.writeHead(result.ok ? 200 : 500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+      }
+      return;
+    }
   }
 
   if (url.pathname === "/setup" && req.method === "GET") {
@@ -149,19 +214,22 @@ const server = http.createServer(async (req, res) => {
 </head>
 <body>
   <div class="card">
-    <div id="badge" class="badge"><span class="dot"></span><span id="statusText">기존 크롬 확장 프로그램 연결 대기 중...</span></div>
+    <div id="badge" class="badge"><span class="dot"></span><span id="statusText">기존 Chrome 연결 대기 중...</span></div>
     <h1>기존 크롬에서 바로 Gemini 연결하기 (최초 1회)</h1>
-    <p>새 크롬 창이나 재로그인 없이, 지금 켜두신 크롬의 Gemini 웹 채팅을 <code>agy</code>에서 자동 호출합니다. 아래 10초 설정이 끝나면 이 탭이 자동으로 Gemini로 이동합니다.</p>
+    <p>새 크롬 창이나 재로그인 없이, 지금 켜두신 크롬의 Gemini 웹 채팅을 <code>agy</code>에서 자동 호출합니다. 확장 프로그램 설치는 필요 없습니다. 연결되면 이 탭이 자동으로 Gemini로 이동합니다.</p>
     <div class="steps">
       <div class="step">
-        <div class="step-title">1. 새 탭 주소창에 붙여넣고 우측 상단 <b>개발자 모드</b> 켜기</div>
+        <div class="step-title">1. 새 탭 주소창에 붙여넣고 <b>원격 디버깅 사용</b> 체크 (Chrome 144 이상)</div>
         <div class="row">
-          <code>chrome://extensions</code>
-          <button class="copy" onclick="copyText('chrome://extensions', this)">주소 복사</button>
+          <code>chrome://inspect/#remote-debugging</code>
+          <button class="copy" onclick="copyText('chrome://inspect/#remote-debugging', this)">주소 복사</button>
         </div>
       </div>
       <div class="step">
-        <div class="step-title">2. <b>압축해제된 확장 프로그램을 로드합니다</b> 클릭 → 아래 폴더 선택</div>
+        <div class="step-title">2. 10초 안에 Chrome에 뜨는 <b>원격 디버깅 허용</b> 대화상자에서 <b>허용</b> 클릭</div>
+      </div>
+      <div class="step">
+        <div class="step-title">Chrome 143 이하만: <code style="display:inline;padding:2px 6px">chrome://extensions</code> → 개발자 모드 → 압축해제된 확장 프로그램 로드 → 아래 폴더</div>
         <div class="row">
           <code>${extDirEsc}</code>
           <button class="copy" onclick="copyText(${extDirJson}, this)">경로 복사</button>
@@ -189,7 +257,7 @@ async function pollHealth() {
   try {
     const r = await fetch("/health", { cache: "no-store" });
     const d = await r.json();
-    if (d && d.chromeExtensionConnected) {
+    if (d && (d.chromeNativeConnected || d.chromeExtensionConnected)) {
       document.getElementById("badge").classList.add("ok");
       document.getElementById("statusText").textContent = "연결 완료! Gemini 채팅으로 이동합니다...";
       setTimeout(() => { window.location.href = "https://gemini.google.com/app"; }, 700);
@@ -393,4 +461,6 @@ server.listen(config.port, config.host, () => {
   console.log(`[gemini-agy-bridge] listening on http://${config.host}:${config.port}`);
   console.log(`[gemini-agy-bridge] local MCP endpoint: http://${config.host}:${config.port}${MCP_PATH}`);
   console.log(`[gemini-agy-bridge] allowedRoots: ${config.allowedRoots.join(", ")}`);
+  // Hold the one approved Chrome connection open and auto-reconnect when Chrome restarts.
+  chromeAutoConnect.startKeepAlive();
 });

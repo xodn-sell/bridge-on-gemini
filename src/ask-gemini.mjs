@@ -100,7 +100,7 @@ export function packLocalContext(workspaceDir, explicitFiles = [], maxChars = 24
 
 async function getCdpPages(port) {
   try {
-    const r = await fetch(`http://127.0.0.1:${port}/json/list`);
+    const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) });
     if (!r.ok) return null;
     return await r.json();
   } catch {
@@ -112,10 +112,57 @@ async function findExistingCdpGeminiTab(port) {
   const pages = await getCdpPages(port);
   if (!pages || pages.length === 0) return null;
   const page =
-    pages.find((p) => p.type === "page" && p.url?.includes("gemini.google.com/app")) ||
-    pages.find((p) => p.type === "page" && p.url?.includes("gemini.google.com")) ||
-    pages.find((p) => p.type === "page" && p.webSocketDebuggerUrl);
-  return page?.webSocketDebuggerUrl ? page : null;
+    pages.find((p) => p.type === "page" && p.url?.startsWith(GEMINI_APP_URL)) ||
+    pages.find((p) => p.type === "page" && p.url?.startsWith("https://gemini.google.com/"));
+  if (page?.webSocketDebuggerUrl) return page;
+  // No Gemini tab: open a new one (official /json/new) instead of hijacking an unrelated user tab.
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(GEMINI_APP_URL)}`, { method: "PUT" });
+    const created = r.ok ? await r.json() : null;
+    return created?.webSocketDebuggerUrl ? created : null;
+  } catch {
+    return null;
+  }
+}
+
+async function tryNativeChromeAutoConnect(cfg, fullPrompt, newChat, timeoutMs) {
+  let health;
+  try {
+    const hr = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(1500) });
+    if (!hr.ok) return null;
+    health = await hr.json();
+  } catch {
+    return null;
+  }
+  if (!health?.chromeNativeConnected && !health?.chromeAutoConnectAvailable) return null;
+
+  if (!health.chromeNativeConnected) {
+    // Connect first (Chrome's 1-click Allow dialog) so a stale DevToolsActivePort or a missed dialog
+    // falls back to the extension / CDP paths instead of failing the whole call.
+    const conn = await fetch(`http://${cfg.host}:${cfg.port}/chrome/connect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ timeoutMs: 60000 }),
+      signal: AbortSignal.timeout(65000),
+    }).then((r) => r.json()).catch(() => null);
+    if (!conn?.ok) {
+      if (conn?.reason === "approval_timeout" && !health.chromeExtensionConnected) throw new Error(conn.error);
+      return null;
+    }
+  }
+
+  const r = await fetch(`http://${cfg.host}:${cfg.port}/chrome/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: fullPrompt, newChat, timeoutMs }),
+    // Allow up to 60s for 1-time native Chrome Allow dialog + prompt streaming
+    signal: AbortSignal.timeout(timeoutMs + 75000),
+  });
+  const data = await r.json();
+  if (!data?.ok || !data?.response) {
+    throw new Error(data?.error || "Chrome Native Auto-Connect failed to get Gemini response.");
+  }
+  return data.response;
 }
 
 async function tryExistingChromeExtension(cfg, fullPrompt, newChat, timeoutMs) {
@@ -148,11 +195,19 @@ class CdpClient {
     this.id = 0;
     this.pending = new Map();
     this.ready = new Promise((resolve, reject) => {
-      this.ws.addEventListener("open", () => resolve());
-      this.ws.addEventListener("error", (e) => reject(e));
+      // Chrome 144+ may hold the handshake open behind its Allow dialog: never hang forever.
+      const timer = setTimeout(() => reject(new Error("Chrome CDP WebSocket did not open within 20s.")), 20000);
+      this.ws.addEventListener("open", () => { clearTimeout(timer); resolve(); });
+      this.ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("Chrome CDP WebSocket connection failed.")); });
+    });
+    this.ready.catch(() => {});
+    this.ws.addEventListener("close", () => {
+      for (const { reject } of this.pending.values()) reject(new Error("Chrome CDP WebSocket closed."));
+      this.pending.clear();
     });
     this.ws.addEventListener("message", (ev) => {
-      const msg = JSON.parse(ev.data.toString());
+      let msg;
+      try { msg = JSON.parse(ev.data.toString()); } catch { return; }
       if (msg.id && this.pending.has(msg.id)) {
         const { resolve, reject } = this.pending.get(msg.id);
         this.pending.delete(msg.id);
@@ -216,7 +271,21 @@ ${question.trim()}
 ${contextText}`
     : question.trim();
 
-  // Priority 1: Existing logged-in Chrome via MV3 Extension (ZERO new Chrome window, ZERO re-login!)
+  // Priority 1: Native Chrome 144+ Auto-Connect via DevToolsActivePort (ZERO extension, ZERO new Chrome!)
+  const nativeResp = await tryNativeChromeAutoConnect(cfg, fullPrompt, newChat, timeoutMs);
+  if (nativeResp) {
+    const elapsedMs = Date.now() - t0;
+    appendLog("ask-gemini.jsonl", {
+      via: "chrome-native-autoconnect",
+      workspace: workspace || null,
+      contextChars: contextText.length,
+      responseChars: nativeResp.length,
+      elapsedMs,
+    });
+    return { response: nativeResp, contextChars: contextText.length, elapsedMs, via: "chrome-native-autoconnect" };
+  }
+
+  // Priority 2: Existing logged-in Chrome via MV3 Extension (fallback for Chrome < 144)
   const extResp = await tryExistingChromeExtension(cfg, fullPrompt, newChat, timeoutMs);
   if (extResp) {
     const elapsedMs = Date.now() - t0;
@@ -230,14 +299,14 @@ ${contextText}`
     return { response: extResp, contextChars: contextText.length, elapsedMs, via: "chrome-extension" };
   }
 
-  // Priority 2: Existing Chrome with remote debugging already enabled (chrome://inspect/#remote-debugging)
+  // Priority 3: Explicit HTTP CDP port (127.0.0.1:9222/json/list)
   const target = await findExistingCdpGeminiTab(CDP_PORT);
   if (!target) {
     const extDir = path.join(BRIDGE_ROOT, "extension");
     throw new Error(
-      `EXISTING_CHROME_NOT_CONNECTED: 새 빈 Chrome을 띄우지 않고 기존 Chrome을 그대로 쓰려면 아래 중 하나만 1회 설정하세요:\n` +
-      `  1) (권장) 기존 Chrome 주소창에 chrome://extensions 입력 -> 우측 상단 '개발자 모드' 켜기 -> '압축해제된 확장 프로그램을 로드합니다' -> "${extDir}" 선택\n` +
-      `  2) 또는 기존 Chrome 주소창에 chrome://inspect/#remote-debugging 입력 -> 원격 디버깅 켜기 (포트 ${CDP_PORT})`
+      `EXISTING_CHROME_NOT_CONNECTED: 기존 일반 Chrome을 확장 없이 바로 연결하려면 아래 중 하나만 1회 켜 주세요:\n` +
+      `  1) (권장, Chrome 144+) 기존 Chrome 주소창에 chrome://inspect/#remote-debugging 입력 -> '원격 디버깅 사용' 체크\n` +
+      `  2) 또는 chrome://extensions -> 개발자 모드 켜기 -> 압축해제된 확장 로드 -> "${extDir}"`
     );
   }
   const cdp = new CdpClient(target.webSocketDebuggerUrl);

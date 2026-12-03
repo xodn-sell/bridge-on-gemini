@@ -15,28 +15,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
 import { askGeminiWeb } from "./ask-gemini.mjs";
+import { openInExistingBrowser } from "./chrome-autoconnect.mjs";
 import { getUnifiedStatus } from "./status.mjs";
-
-function openInExistingBrowser(url) {
-  try {
-    if (process.platform === "win32") {
-      // Delegate directly to Windows ShellExecute (ChromeHTML -> --single-argument),
-      // avoiding cmd.exe start quote/ampersand escaping issues and opening a tab in existing Chrome
-      const child = spawn("explorer.exe", [url], {
-        detached: true,
-        windowsHide: true,
-        stdio: "ignore",
-      });
-      child.unref();
-    } else if (process.platform === "darwin") {
-      const child = spawn("open", [url], { detached: true, stdio: "ignore" });
-      child.unref();
-    } else {
-      const child = spawn("xdg-open", [url], { detached: true, stdio: "ignore" });
-      child.unref();
-    }
-  } catch {}
-}
 
 function shouldAutoOpenNow(cooldownMs = 30000) {
   if (process.env.BRIDGE_NO_AUTO_OPEN === "1") return false;
@@ -82,6 +62,27 @@ async function ensureLocalRelayAndAutoOpen() {
     health = await waitForRelayHealth(base, 3000);
   }
 
+  if (health?.chromeNativeConnected) {
+    // Already connected directly to existing ordinary Chrome via DevToolsActivePort
+    return;
+  }
+
+  if (health?.chromeAutoConnectAvailable) {
+    // Trigger Chrome's native 1-click "Allow remote debugging" prompt on existing Chrome (no extension!).
+    // The relay dedupes concurrent attempts (one dialog) and brings Chrome forward if the dialog is pending.
+    if (health.chromeNativeConnecting) return;
+    const attempt = fetch(`${base}/chrome/connect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ timeoutMs: 60000 }),
+      signal: AbortSignal.timeout(65000),
+    }).then((r) => r.json()).catch(() => null);
+    const quick = await Promise.race([attempt, new Promise((r) => setTimeout(() => r("pending"), 2000))]);
+    // Still pending = Chrome is showing its Allow dialog. An instant failure = stale DevToolsActivePort
+    // (Chrome closed / remote debugging off) -> fall through to the extension / setup helper below.
+    if (quick === "pending" || quick?.ok) return;
+  }
+
   if (!shouldAutoOpenNow(30000)) return;
 
   if (health?.chromeExtensionConnected) {
@@ -97,7 +98,7 @@ async function ensureLocalRelayAndAutoOpen() {
     } catch {}
     openInExistingBrowser("https://gemini.google.com/app");
   } else {
-    // Open 1-time setup helper inside existing Chrome (auto-redirects to Gemini once loaded)
+    // Open 1-time setup helper inside existing Chrome
     openInExistingBrowser(`${base}/setup`);
   }
 }
