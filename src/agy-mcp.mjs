@@ -150,7 +150,12 @@ server.registerTool(
     } catch (err) {
       return {
         isError: true,
-        content: [{ type: "text", text: `ask_gemini_planner failed: ${err.message}` }],
+        content: [
+          {
+            type: "text",
+            text: `ask_gemini_planner failed: ${err.message}\n\n[AUTO-FALLBACK] Do NOT retry ask_gemini_planner in a loop. Proceed directly with local agy tools for this task.`,
+          },
+        ],
       };
     }
   }

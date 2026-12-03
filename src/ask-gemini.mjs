@@ -10,7 +10,9 @@
  *   npm run ask-gemini -- --workspace "/path/to/project" --prompt "Find the root cause of bug X"
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { BRIDGE_ROOT, appendLog, loadConfig, resolveAllowedPath } from "./config.mjs";
 
 const CDP_PORT = Number(process.env.BRIDGE_CDP_PORT || 9222);
@@ -37,10 +39,59 @@ function isBlockedFile(fullPath) {
   return false;
 }
 
-export function packLocalContext(workspaceDir, explicitFiles = [], maxChars = 24000) {
+function extractQueryKeywords(queryText) {
+  if (!queryText) return [];
+  const syms = new Set();
+  for (const m of queryText.matchAll(/`([A-Za-z_][A-Za-z0-9_./:-]{2,60})`/g)) {
+    syms.add(m[1].replace(/^.*\./, ""));
+  }
+  for (const m of queryText.matchAll(/\b([A-Za-z_][A-Za-z0-9_]{3,35})\b/g)) {
+    const w = m[1];
+    if (/^(the|that|this|with|from|should|would|could|where|which|about|issue|error|after|before|value|return|using|please|check|explain|design|review|code|file|files|project|tests?)$/i.test(w)) {
+      continue;
+    }
+    syms.add(w);
+  }
+  return [...syms].slice(0, 14);
+}
+
+function rankFilesByGitGrep(root, keywords) {
+  if (!keywords.length || !fs.existsSync(path.join(root, ".git"))) return [];
+  const scores = new Map();
+  for (const kw of keywords) {
+    const r = spawnSync("git", ["grep", "-l", "-F", kw], {
+      cwd: root,
+      encoding: "utf8",
+      timeout: 8000,
+      windowsHide: true,
+    });
+    if (r.status === 0 && r.stdout) {
+      for (const rel of r.stdout.trim().split(/\r?\n/)) {
+        if (!rel || rel.startsWith("docs/") || rel.startsWith("media/")) continue;
+        const full = path.join(root, rel);
+        if (isBlockedFile(full)) continue;
+        const ext = path.extname(rel).toLowerCase();
+        if (!TEXT_EXTS.has(ext)) continue;
+        const weight = /(^|\/)tests?\//.test(rel) ? 0.5 : 1.0;
+        scores.set(rel, (scores.get(rel) || 0) + weight);
+      }
+    }
+  }
+  return [...scores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([rel]) => ({ full: path.join(root, rel), rel }));
+}
+
+export function packLocalContext(workspaceDir, explicitFiles = [], maxChars = 24000, queryText = "") {
   if (!workspaceDir && (!explicitFiles || explicitFiles.length === 0)) return "";
   const root = workspaceDir ? path.resolve(workspaceDir) : process.cwd();
   if (!fs.existsSync(root)) return "";
+
+  // Guard: never blindly crawl the user's raw home directory when no specific files were given
+  if (path.resolve(root).toLowerCase() === path.resolve(os.homedir()).toLowerCase() && (!explicitFiles || explicitFiles.length === 0)) {
+    return "";
+  }
 
   const treeLines = [];
   const candidateFiles = [];
@@ -51,7 +102,7 @@ export function packLocalContext(workspaceDir, explicitFiles = [], maxChars = 24
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     entries.sort((a, b) => (a.isDirectory() !== b.isDirectory() ? (a.isDirectory() ? -1 : 1) : a.name.localeCompare(b.name)));
     for (const e of entries) {
-      if (e.isDirectory() && IGNORE_DIRS.has(e.name)) continue;
+      if (e.isDirectory() && (IGNORE_DIRS.has(e.name) || e.name.startsWith("."))) continue;
       const full = path.join(dir, e.name);
       if (isBlockedFile(full)) continue;
       const rel = path.relative(root, full).replace(/\\/g, "/");
@@ -60,7 +111,7 @@ export function packLocalContext(workspaceDir, explicitFiles = [], maxChars = 24
         walk(full, depth + 1);
       } else {
         const ext = path.extname(e.name).toLowerCase();
-        if (TEXT_EXTS.has(ext) && candidateFiles.length < 30) {
+        if (TEXT_EXTS.has(ext) && candidateFiles.length < 40) {
           candidateFiles.push({ full, rel });
         }
       }
@@ -69,7 +120,9 @@ export function packLocalContext(workspaceDir, explicitFiles = [], maxChars = 24
 
   walk(root, 0);
 
+  const keywords = extractQueryKeywords(queryText);
   const selected = [];
+  let retrievedViaGrep = false;
   if (explicitFiles && explicitFiles.length > 0) {
     for (const f of explicitFiles) {
       const full = path.isAbsolute(f) ? path.resolve(f) : path.resolve(root, f);
@@ -78,17 +131,44 @@ export function packLocalContext(workspaceDir, explicitFiles = [], maxChars = 24
       }
     }
   } else {
-    selected.push(...candidateFiles);
+    const ranked = candidateFiles.length >= 12 ? rankFilesByGitGrep(root, keywords) : [];
+    if (ranked.length > 0) {
+      retrievedViaGrep = true;
+      selected.push(...ranked);
+    } else {
+      selected.push(...candidateFiles);
+    }
   }
 
   let out = `=== WORKSPACE: ${root} ===\n--- TREE ---\n${treeLines.slice(0, 120).join("\n")}\n`;
+  if (retrievedViaGrep) {
+    out += `--- SMART RETRIEVED (${keywords.join(", ")}) ---\n${selected.map((s) => s.rel).join(", ")}\n`;
+  }
   for (const item of selected) {
     if (out.length >= maxChars) break;
     let raw;
     try { raw = fs.readFileSync(item.full, "utf8"); } catch { continue; }
     if (raw.includes("\u0000")) continue;
-    const numbered = raw.split(/\r?\n/).map((l, i) => `${i + 1}: ${l}`).join("\n");
-    const block = `\n--- FILE: ${item.rel} ---\n${numbered}\n`;
+    const lines = raw.split(/\r?\n/);
+    let snippet;
+    if (retrievedViaGrep && raw.length > 7500 && keywords.length > 0) {
+      const hits = [];
+      for (let i = 0; i < lines.length; i++) {
+        if (keywords.some((kw) => lines[i].includes(kw))) hits.push(i);
+      }
+      if (hits.length > 0) {
+        const picked = new Set();
+        for (const h of hits.slice(0, 8)) {
+          for (let k = Math.max(0, h - 15); k < Math.min(lines.length, h + 35); k++) picked.add(k);
+        }
+        snippet = [...picked].sort((a, b) => a - b).slice(0, 220).map((i) => `${i + 1}: ${lines[i]}`).join("\n");
+      } else {
+        snippet = lines.slice(0, 160).map((l, i) => `${i + 1}: ${l}`).join("\n");
+      }
+    } else {
+      snippet = lines.map((l, i) => `${i + 1}: ${l}`).join("\n");
+    }
+    const block = `\n--- FILE: ${item.rel} ---\n${snippet}\n`;
     if (out.length + block.length > maxChars) {
       out += block.slice(0, maxChars - out.length) + "\n... [truncated at budget]";
       break;
@@ -257,7 +337,7 @@ export async function askGeminiWeb({
   }
 
   const contextText = workspace || (files && files.length > 0)
-    ? packLocalContext(workspace, files, maxChars)
+    ? packLocalContext(workspace, files, maxChars, question)
     : "";
 
   const fullPrompt = contextText
