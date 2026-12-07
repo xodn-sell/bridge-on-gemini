@@ -1,21 +1,45 @@
-MIT License
+Bridge on Gemini License
+(source-available: free to use, no redistribution, no resale)
 
-Copyright (c) 2026 bridge-on-gemini contributors
+Copyright (c) 2026 xodn-sell (https://github.com/xodn-sell). All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This license covers this version of Bridge on Gemini (the "Software") and every later version.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. What you may do, free of charge
+   a. Download, install and run the Software, for yourself or inside your own organization.
+   b. Modify the Software for that same use, as long as you do not share the modified copy
+      with anyone outside it.
+   c. Fork this repository on GitHub, as the GitHub Terms of Service allow, to propose
+      changes back to it (pull requests).
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. What you may not do without written permission from the copyright holder,
+   except as section 1 allows
+   a. Redistribute or publish the Software, a modified version of it, or a substantial part
+      of it. This includes uploading it to another repository, package registry, marketplace,
+      website or file host, under this name or any other.
+   b. Sell, rent or sublicense the Software, charge for access to it, or offer it to others
+      as a hosted or managed service.
+   c. Remove or change this license or any copyright or attribution notice.
+   d. Present the Software, or a work derived from it, as your own original work.
+
+3. Contributions
+   If you send a change to this repository, for example as a pull request, you give the
+   copyright holder a perpetual, worldwide, royalty-free, irrevocable license to use, modify,
+   distribute and relicense that change as part of the Software.
+
+4. Third-party software
+   Packages that the Software downloads or depends on stay under their own licenses.
+
+5. Termination
+   The permissions in section 1 end automatically if you break section 2.
+
+6. No warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+   INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+   PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+   FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+   OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.
+
+To ask for permission beyond this license, open an issue:
+https://github.com/xodn-sell/bridge-on-gemini/issues

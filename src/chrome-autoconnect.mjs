@@ -19,6 +19,15 @@ const EDITOR_SELECTOR =
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// An Allow dialog the bridge raised by itself stays answerable this long: a click that comes after the wait
+// lands on a dead dialog and does nothing.
+const AUTO_ALLOW_WAIT_MS = 24 * 60 * 60 * 1000;
+const approvalTimeout = (timeoutMs) => ({
+  ok: false,
+  reason: "approval_timeout",
+  error: `Chrome 창에 뜬 '원격 디버깅 허용(Allow remote debugging)' 대화상자에서 '허용'을 ${Math.round(timeoutMs / 1000)}초 안에 누르지 않았습니다. 다시 요청한 뒤 Chrome 창에서 '허용'을 눌러 주세요.`,
+});
+
 // ── Gemini's own models and tools (model picker / tools menu) ─────────────────────────────────────────
 // Selectors are test ids and tag names (2026-12 web UI), never localized labels. Entries are matched by
 // name against what the menu shows right now, so a renamed or new model/tool needs no code change.
@@ -149,6 +158,8 @@ class NativeChromeAutoConnect {
     // auto-connects exactly once per Chrome launch instead of spamming the Allow dialog.
     this.triedUrls = new Set();
     this.lastNudgeAt = 0;
+    // The approved connection dropped (Chrome ended the session, sleep, ...): raise the Allow dialog again once.
+    this.reprompt = false;
     this.geminiTargetId = null;
     this.keepAliveTimer = null;
     // Gemini queue sessions: key -> { targetId, url (the chat's own address), lastUsed }. One background tab
@@ -175,6 +186,11 @@ class NativeChromeAutoConnect {
   }
 
   _resetSocket(reason) {
+    // Timestamped (logs/server-bg.log) so a dropped connection can be matched against sleep / restart times.
+    if (this.connectedAt) {
+      console.log(`[chrome] ${new Date().toISOString()} disconnected after ${Math.round((Date.now() - this.connectedAt) / 60000)} min: ${reason}`);
+      this.reprompt = true;
+    }
     if (reason) this.lastError = reason;
     for (const { reject, timer } of this.pending.values()) {
       clearTimeout(timer);
@@ -197,8 +213,12 @@ class NativeChromeAutoConnect {
       return Promise.resolve({ ok: true, alreadyConnected: true, port: this.port });
     }
     if (this.connectPromise) {
-      return this.connectPromise;
+      // An Allow dialog is already up (usually the one the keepalive loop raised by itself): wait on that one
+      // for this caller's own wait instead of stacking a second dialog.
+      if (opts.foreground !== false) this._nudge();
+      return Promise.race([this.connectPromise, sleep(timeoutMs).then(() => approvalTimeout(timeoutMs))]);
     }
+    this.reprompt = false; // any attempt, automatic or asked for, is this drop's re-prompt
     this.connectPromise = this._connectAny(timeoutMs, opts).finally(() => {
       this.connectPromise = null;
     });
@@ -220,6 +240,14 @@ class NativeChromeAutoConnect {
       if (result.ok || result.reason !== "connect_error") break;
     }
     return result;
+  }
+
+  /** Chrome minimized or behind other windows hides its Allow dialog: surface the existing Chrome via the OS shell. */
+  _nudge() {
+    if (process.env.BRIDGE_NO_AUTO_OPEN === "1") return;
+    if (Date.now() - this.lastNudgeAt < 60000) return;
+    this.lastNudgeAt = Date.now();
+    openInExistingBrowser(GEMINI_APP_URL);
   }
 
   _connectOne(info, timeoutMs, foreground) {
@@ -245,21 +273,13 @@ class NativeChromeAutoConnect {
       }
 
       timer = setTimeout(() => {
-        done({
-          ok: false,
-          reason: "approval_timeout",
-          error: `Chrome 창에 뜬 '원격 디버깅 허용(Allow remote debugging)' 대화상자에서 '허용'을 ${Math.round(timeoutMs / 1000)}초 안에 누르지 않았습니다. 다시 요청한 뒤 Chrome 창에서 '허용'을 눌러 주세요.`,
-        });
+        done(approvalTimeout(timeoutMs));
         try { ws.close(); } catch {}
       }, timeoutMs);
 
-      // Handshake still pending after 1.5s == Chrome is showing its Allow dialog. If Chrome is minimized or
-      // behind other windows the user never sees it, so surface the existing Chrome via the OS shell.
+      // Handshake still pending after 1.5s == Chrome is showing its Allow dialog.
       nudge = setTimeout(() => {
-        if (!foreground || process.env.BRIDGE_NO_AUTO_OPEN === "1") return;
-        if (Date.now() - this.lastNudgeAt < 60000) return;
-        this.lastNudgeAt = Date.now();
-        openInExistingBrowser(GEMINI_APP_URL);
+        if (foreground) this._nudge();
       }, 1500);
 
       ws.addEventListener("open", () => {
@@ -267,6 +287,7 @@ class NativeChromeAutoConnect {
         this.port = info.port;
         this.connectedAt = Date.now();
         this.lastError = null;
+        console.log(`[chrome] ${new Date().toISOString()} connected (port ${info.port})`);
         done({ ok: true, port: info.port });
       });
 
@@ -325,9 +346,12 @@ class NativeChromeAutoConnect {
       }
       return;
     }
-    // Chrome (re)started -> new browser GUID in DevToolsActivePort -> one automatic attempt, no focus stealing.
-    if (listDevToolsActivePorts().some((i) => !this.triedUrls.has(i.wsUrl))) {
-      await this.connect(60000, { foreground: false, onlyNew: true });
+    // The approved connection dropped while Chrome kept running -> raise the Allow dialog again, once per drop.
+    // Chrome (re)started -> new browser GUID in DevToolsActivePort -> the same, once per launch.
+    // Neither steals focus; the dialog stays answerable until the user gets to it.
+    const reprompt = this.reprompt;
+    if (reprompt || listDevToolsActivePorts().some((i) => !this.triedUrls.has(i.wsUrl))) {
+      await this.connect(AUTO_ALLOW_WAIT_MS, { foreground: false, onlyNew: !reprompt });
     }
   }
 
@@ -537,7 +561,9 @@ class NativeChromeAutoConnect {
       return;
     }
     const menuItem = (test) => `(() => { const el = [...document.querySelectorAll(".cdk-overlay-container gem-menu-item, .cdk-overlay-container [role^='menuitem']")].find((e) => e.getBoundingClientRect().width > 0 && (${test})(e.innerText || "")); if (el) el.click(); return Boolean(el); })()`;
-    await this.evalInSession(sessionId, `[...document.querySelectorAll("button")].find((b) => /업로드|upload/i.test(b.getAttribute("aria-label") || "") && !b.closest(".cdk-overlay-container") && b.getBoundingClientRect().width > 0)?.click()`);
+    // On a freshly opened tab the input box is there before its tools button (as in _pickFromMenu): wait for it.
+    const openTools = `(() => { const b = [...document.querySelectorAll("button")].find((x) => /업로드|upload/i.test(x.getAttribute("aria-label") || "") && !x.closest(".cdk-overlay-container") && x.getBoundingClientRect().width > 0); if (b) b.click(); return Boolean(b); })()`;
+    for (let i = 0; i < 30 && !(await this.evalInSession(sessionId, openTools).catch(() => false)); i++) await sleep(500);
     await sleep(900);
     if (!(await this.evalInSession(sessionId, menuItem(`(t) => t.includes("Deep")`)))) {
       await this.evalInSession(sessionId, menuItem(`(t) => /도구 더보기|more tools/i.test(t)`));

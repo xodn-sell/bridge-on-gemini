@@ -28,8 +28,8 @@ Confirm:
 - `agyToGemini.chromeBinary` is detected (Chrome or Edge)
 
 ## Step 3: Connect the User's EXISTING Chrome (Zero Extension Install, No Second Browser Window, No Re-Login!)
-Tell the user cleanly (takes 5 seconds, 1-time only):
+Tell the user cleanly (takes 5 seconds):
 1. **(권장, Chrome 144+)** 이미 로그인된 **기존 Chrome** 주소창에 `chrome://inspect/#remote-debugging` 입력 → **"원격 디버깅 사용"** 체크 1회
-2. 새 에이전트 세션에서 `/bridge ...`(Codex는 `$bridge ...`)를 호출하면 기존 Chrome 상단에 공식 **"원격 디버깅 허용"** 팝업이 뜹니다 → **허용** 1회 클릭으로 영구 연결(keepalive 유지)!
+2. 새 에이전트 세션에서 `/bridge ...`(Codex는 `$bridge ...`)를 호출하면 기존 Chrome 상단에 공식 **"원격 디버깅 허용"** 팝업이 뜹니다 → **허용** 클릭으로 연결됩니다(keepalive 유지). Chrome은 새 연결마다 묻기 때문에, Chrome이나 브릿지 서버를 다시 시작하는 등 연결이 끊기면 1클릭이 다시 필요합니다(끊기면 브릿지가 허용 창을 스스로 한 번 다시 띄웁니다).
 3. *(Chrome 143 이하 폴백)* `chrome://extensions` → 개발자 모드 켜기 → 압축해제된 확장 프로그램 로드 → 이 저장소의 **`extension/` 폴더** 선택
 4. `npm run status`에서 `stage: "READY"` (`chromeNativeConnected: true` 또는 `existingChromeExtensionConnected: true`)가 뜨면 연동 완료!

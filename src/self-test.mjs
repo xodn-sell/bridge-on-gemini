@@ -4,7 +4,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import assert from "node:assert/strict";
-import { pickMenuItem } from "./chrome-autoconnect.mjs";
+import crypto from "node:crypto";
+import http from "node:http";
+import os from "node:os";
+import { chromeAutoConnect, pickMenuItem } from "./chrome-autoconnect.mjs";
 
 // Gemini's model / tool names are matched against the live menu labels (2026-12 Korean UI labels below).
 {
@@ -26,6 +29,46 @@ import { pickMenuItem } from "./chrome-autoconnect.mjs";
   assert.equal(model(models[0]), models[0]); // a full label finds itself (used to put the model back)
   assert.equal(model("pro"), undefined);
   console.log("--- menu name matching OK ---");
+}
+
+// A dropped connection raises Chrome's Allow dialog again by itself, once (fake Chrome: a bare WebSocket handshake).
+{
+  let refuse = false;
+  let requests = 0;
+  const sockets = [];
+  const fake = http.createServer().on("upgrade", (req, socket) => {
+    requests++;
+    if (refuse) return socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    sockets.push(socket);
+  });
+  await new Promise((r) => fake.listen(0, "127.0.0.1", r));
+  const portFile = path.join(os.tmpdir(), `bridge-self-test-${process.pid}-DevToolsActivePort`);
+  fs.writeFileSync(portFile, `${fake.address().port}\n/devtools/browser/self-test\n`);
+  process.env.CHROME_DEVTOOLS_ACTIVE_PORT = portFile;
+  const drop = async () => {
+    sockets.pop().destroy();
+    for (let i = 0; i < 100 && chromeAutoConnect.ws; i++) await new Promise((r) => setTimeout(r, 20));
+  };
+  try {
+    assert.equal((await chromeAutoConnect.connect(5000, { foreground: false })).ok, true);
+    await drop();
+    await chromeAutoConnect._keepAliveTick();
+    assert.equal(chromeAutoConnect.isConnected(), true); // asked again by itself, and "Allow" brought it back
+    assert.equal(requests, 2);
+    refuse = true;
+    await drop();
+    await chromeAutoConnect._keepAliveTick(); // asked again once, the user said no
+    await chromeAutoConnect._keepAliveTick(); // ...so it does not keep asking
+    assert.equal(requests, 3);
+    assert.equal(chromeAutoConnect.isConnected(), false);
+  } finally {
+    delete process.env.CHROME_DEVTOOLS_ACTIVE_PORT; // the server spawned below must look at the real Chrome
+    fs.rmSync(portFile, { force: true });
+    fake.close();
+  }
+  console.log("--- Allow dialog comes back after a dropped connection OK ---");
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
