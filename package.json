@@ -1,10 +1,10 @@
 {
-  "name": "gemini-agy-bridge",
+  "name": "bridge-on-gemini",
   "version": "1.1.0",
   "type": "module",
-  "description": "Plug-and-play Streamable HTTP MCP bridge connecting Gemini Web/App (Ultra/Pro) reasoning to local Antigravity CLI (agy) execution",
+  "description": "Bridge on Gemini: local coding agents (agy, Claude Code, Codex) ask Gemini in your existing logged-in Chrome, and Gemini reads local code through an MCP connector",
   "bin": {
-    "gemini-agy-bridge": "src/cli.mjs"
+    "bridge-on-gemini": "src/cli.mjs"
   },
   "scripts": {
     "setup": "node src/setup.mjs",

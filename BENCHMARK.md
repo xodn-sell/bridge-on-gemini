@@ -1,4 +1,4 @@
-# Benchmark Report (`gemini-agy-bridge`)
+# Benchmark Report (`bridge-on-gemini`, formerly `gemini-agy-bridge`)
 
 본 리포트는 **실제 Chrome `gemini.google.com/app` (Google AI 구독 웹 채팅 · Planner)** + **로컬 Antigravity CLI (`agy`, Executor)** 분리 구조의 **정확도**, **Antigravity 토큰 절감률**, **실제 Chrome 추론 + AGY 제작 합산 총 소요시간(End-to-End)**을 검증한 실측 기록입니다.
 

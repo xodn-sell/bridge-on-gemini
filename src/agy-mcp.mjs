@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Local Stdio MCP Server for Antigravity CLI (agy).
+ * Local Stdio MCP Server for coding agents (agy, Claude Code, Codex).
  *
- * Registered automatically into ~/.gemini/config/mcp_config.json by `npm run apply`.
+ * Registered automatically by `npm run apply` in every agent that is installed.
  * NEVER spawns a second blank Chrome window — instead ensures the lightweight local
  * relay (127.0.0.1:8787) is running so the user's EXISTING logged-in Chrome extension
  * (`extension/`) or existing remote-debugging session handles Gemini Chat directly.
@@ -14,7 +14,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { BRIDGE_ROOT, LOGS_DIR, loadConfig } from "./config.mjs";
-import { askGeminiWeb } from "./ask-gemini.mjs";
+import { askGeminiWeb, newSessionKey } from "./ask-gemini.mjs";
 import { openInExistingBrowser } from "./chrome-autoconnect.mjs";
 import { getUnifiedStatus } from "./status.mjs";
 
@@ -112,6 +112,10 @@ async function ensureLocalRelayAndAutoOpen() {
 // Default ON via MCP tools: lazily ensure local relay & Chrome connection on first tool call
 // (never opens unwanted /setup tabs on agy startup).
 
+// Each agent session starts its own copy of this process, so one key here = one Gemini chat per session:
+// tasks in different sessions run in separate chats at the same time, follow-ups keep their chat's context.
+let sessionKey = newSessionKey();
+
 const server = new McpServer({
   name: "gemini-planner",
   version: "1.3.0",
@@ -122,22 +126,30 @@ server.registerTool(
   {
     title: "Ask Gemini Web Chat (Existing Chrome Planner)",
     description:
-      "Packs local workspace code context without extra agy file-read turns and sends an architecture, exploration, code-review, or bug-diagnosis question to the user's EXISTING logged-in Chrome (gemini.google.com/app) via native Chrome 144+ Auto-Connect or fallback extension. Default ON for high-leverage design/exploration tasks; skip for 1-2 line edits, >3-turn live debugging, already-read files, local media/browser tools, sensitive secrets, or >10-file repetitive edits.",
+      "Bridge on Gemini: packs local workspace code context (no extra file-read turns for you) and asks Gemini in the user's EXISTING logged-in Chrome (gemini.google.com/app, their Google AI subscription) an architecture, exploration, code-review, or bug-diagnosis question. Use it when the user runs /bridge or asks for Gemini's view; skip for 1-2 line edits, >3-turn live debugging, already-read files, local media/browser tools, sensitive secrets, or >10-file repetitive edits. When the user names one of Gemini's own models or tools (Deep Research, Canvas, image ...), pass model / tool / deep_research.",
     inputSchema: {
       question: z.string().min(3).describe("The design, code-review, or bug-diagnosis question for Gemini Planner."),
       workspace: z.string().optional().describe("Absolute path to the project folder to pack automatically."),
       files: z.array(z.string()).optional().describe("Optional specific file paths (relative to workspace or absolute) to focus on."),
-      new_chat: z.boolean().optional().describe("Start a fresh Gemini chat (default true). Set false to follow up in the current tab."),
+      new_chat: z.boolean().optional().describe("true = move this session to a brand-new Gemini chat (for an unrelated task). Default: keep this session's Gemini chat, so follow-ups keep their context."),
+      model: z.string().optional().describe("Gemini's own model for this one question, by (part of) the name shown in Gemini's model picker, e.g. \"Neon\", \"카본\", \"Hydrogen\", \"자동\". An unknown name fails with the list of models the picker offers now. The picker is put back afterwards. Chrome route only. Use only when the user names a model."),
+      tool: z.string().optional().describe("Gemini's own tool for this one question, by (part of) the name shown in Gemini's tools menu, e.g. \"Deep Research\", \"Canvas\", \"Google 검색\", \"이미지\", \"동영상\", \"음악\", \"가이드 학습\". An unknown name fails with the list of tools the menu offers now. The question is sent alone (no code context). Image / video / music answers come back as the Gemini chat link. Chrome route only. Use only when the user names a tool. \"Deep Research\" here is the same as deep_research: true."),
+      deep_research: z.boolean().optional().describe("true = turn on Gemini's 'Deep Research' tool (web research report with sources; the plan is started automatically). Takes 5-30+ minutes, uses the user's Deep Research quota, Chrome route only. Use only when the user asks for deep research."),
     },
   },
-  async ({ question, workspace, files, new_chat }) => {
+  async ({ question, workspace, files, new_chat, deep_research, model, tool }) => {
     try {
       await ensureLocalRelayAndAutoOpen();
+      if (new_chat === true) sessionKey = newSessionKey();
       const res = await askGeminiWeb({
         question,
         workspace: workspace || null,
         files: files || [],
-        newChat: new_chat !== false,
+        newChat: new_chat !== false, // Chrome fallback path only
+        deepResearch: deep_research === true,
+        model: model?.trim() || null,
+        tool: tool?.trim() || null,
+        session: sessionKey,
       });
       return {
         content: [
@@ -153,7 +165,7 @@ server.registerTool(
         content: [
           {
             type: "text",
-            text: `ask_gemini_planner failed: ${err.message}\n\n[AUTO-FALLBACK] Do NOT retry ask_gemini_planner in a loop. Proceed directly with local agy tools for this task.`,
+            text: `ask_gemini_planner failed: ${err.message}\n\n[AUTO-FALLBACK] Do NOT retry ask_gemini_planner in a loop. Proceed directly with your own local tools for this task.`,
           },
         ],
       };
@@ -164,9 +176,9 @@ server.registerTool(
 server.registerTool(
   "bridge_status",
   {
-    title: "Check Full Gemini-AGY Bridge Status",
+    title: "Check Bridge on Gemini Status",
     description:
-      "Verifies global agy MCP registration, /bridge skill, existing Chrome connection, local relay health, and optional Cloudflare tunnel in one call.",
+      "Verifies MCP registration, /bridge skill, existing Chrome connection, local relay health, and optional Cloudflare tunnel in one call.",
     inputSchema: {},
   },
   async () => {

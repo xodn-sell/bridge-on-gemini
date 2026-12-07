@@ -97,6 +97,16 @@ const BLOCKED_SEGMENTS = new Set([
   "appdata",
 ]);
 
+// config.json holds the MCP secret token, logs/live-url.txt the tunnel URL. Block them for this
+// install wherever it lives, and for clones under either repo name.
+export function isBridgeSecretFile(p) {
+  const norm = path.resolve(p).replace(/\\/g, "/").toLowerCase();
+  const root = BRIDGE_ROOT.replace(/\\/g, "/").toLowerCase();
+  return [root, "/gemini-agy-bridge", "/bridge-on-gemini"].some(
+    (r) => norm.endsWith(`${r}/config.json`) || norm.endsWith(`${r}/logs/live-url.txt`)
+  );
+}
+
 function assertNotSensitive(candidate) {
   const parts = candidate.split(path.sep).map((s) => s.toLowerCase());
   for (const seg of parts) {
@@ -105,7 +115,7 @@ function assertNotSensitive(candidate) {
     }
   }
   const joined = parts.join("/");
-  if (joined.includes("/.agents/private") || joined.endsWith("/gemini-agy-bridge/config.json") || joined.endsWith("/gemini-agy-bridge/logs/live-url.txt")) {
+  if (joined.includes("/.agents/private") || isBridgeSecretFile(candidate)) {
     throw new Error(`Access denied: private credential file "${path.basename(candidate)}" is blocked.`);
   }
   const base = path.basename(candidate).toLowerCase();

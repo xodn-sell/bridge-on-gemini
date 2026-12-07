@@ -1,11 +1,12 @@
-# Gemini ↔ AGY Bridge (`gemini-agy-bridge`)
+# Bridge on Gemini (`bridge-on-gemini`)
 
-**Gemini(웹/데스크톱 앱 Ultra·Pro 구독)에서 추론·탐색·설계를 처리하고, 로컬 Antigravity CLI(`agy`)에는 실제 코드 제작·실행만 위임**해 `agy` 토큰을 크게 절약하는 Streamable HTTP MCP 브릿지입니다.
+**로컬 코딩 에이전트(`agy`·Claude Code·Codex)가 이미 로그인된 Chrome의 Gemini(Ultra·Pro 구독)에게 탐색·설계·원인 분석을 맡기고, 로컬에서는 실제 코드 수정·실행만** 하게 해 에이전트 토큰을 크게 절약하는 MCP 브릿지입니다. 세 에이전트 모두 `/bridge <질문>` 한 줄로 씁니다(Codex는 `$bridge`).
 
-![Benchmark Preview](media/preview.png)
+> 옛 이름은 `gemini-agy-bridge`(Gemini ↔ AGY Bridge)입니다.
 
-> 🎬 **모션그래픽 소개 영상 (16:9 · 1080p 60fps)**: [`media/gemini-agy-bridge-launch.mp4`](media/gemini-agy-bridge-launch.mp4)
-> 📱 **릴스 / 쇼츠 세로 영상 (9:16 · 1080×1920 30fps · 27.9초 · 음성 포함)**: [`media/gemini-agy-bridge-reels.mp4`](media/gemini-agy-bridge-reels.mp4)
+![Bridge on Gemini Preview](media/bridge-on-gemini-preview.png)
+
+> 📱 **릴스 / 쇼츠 세로 영상 (9:16 · 1080×1920 30fps · 36.4초 · 음성 포함)**: [`media/bridge-on-gemini-reels-v10.mp4`](media/bridge-on-gemini-reels-v10.mp4)
 
 - **탐색·설계(`pack_context`, `repo_tree`, `read_file`, `search_code`, `git_status_diff`)**: `agy` 토큰 **0** 소비
 - **제작·실행(`agy_exec`, `agy_resume`)**: 확정된 패치 명세만 로컬 `agy`에 단발 위임
@@ -13,24 +14,49 @@
 
 ---
 
-## 빠른 시작 (`agy` 안에서 Gemini 채팅 자동 호출)
+## 빠른 시작 (agy · Claude Code · Codex 어디서든)
 
-직접 명령어를 치지 않고, `agy`에게 아래 문장만 보내면 저장소 안의 [`AGENTS.md`](AGENTS.md)를 읽고 **로컬 `agy` 전역 MCP(`gemini-planner`) + `/bridge` 스킬**까지 한 번에 자동 설치·적용합니다:
+직접 명령어를 치지 않고, 쓰는 에이전트에게 아래 문장만 보내면 저장소 안의 [`AGENTS.md`](AGENTS.md)를 읽고 **설치된 에이전트마다 전역 MCP(`gemini-planner`) + `/bridge` 스킬**을 한 번에 등록합니다:
 
 ```text
-https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 보고 내 PC에 설치하고 적용해 줘.
+https://github.com/xodn-sell/bridge-on-gemini 이 저장소 보고 내 PC에 설치하고 적용해 줘.
 ```
+
+| 에이전트 | 등록 위치 | 부르는 법 |
+| :--- | :--- | :--- |
+| `agy` | `~/.gemini/config/mcp_config.json`, `~/.gemini/config/skills/bridge` | 치지 않아도 설계·분석 작업이면 자동 |
+| Claude Code | `claude mcp add -s user`, `~/.claude/skills/bridge` | `/bridge` 한 번 → 그 세션 동안 계속 켜짐 |
+| Codex | `~/.codex/config.toml`, `~/.agents/skills/bridge` | `$bridge` 한 번 → 그 세션 동안 계속 켜짐 |
+
+질문 하나만 보내려면 `/bridge <질문>`, 이 세션에서 끄려면 `/bridge off`, 브릿지 프로그램까지 끄려면 `/bridge stop`입니다.
 
 > - **기존 Chrome 그대로 연결 · 공식 보안 승인 (새 크롬 창·재로그인·쿠키 탈취 없음!)**:
 >   - **① Chrome 144+ 네이티브 연결 (권장 · 확장 설치 불필요)**: 이미 로그인된 기존 Chrome에서 `chrome://inspect/#remote-debugging` → **원격 디버깅 사용** 체크 1회만으로 연결됩니다. 브릿지 서버가 keepalive로 연결을 유지하며, Chrome 공식 보안 정책상 **Chrome을 완전히 껐다 다시 켰을 때만 "원격 디버깅 허용" 1클릭**이 필요합니다.
 >   - **② 내장 확장 1회 로드 (선택 · 재시작해도 클릭 0번)**: Chrome 143 이하이거나 재시작 시 1클릭조차 없애고 싶다면, 기존 Chrome의 `chrome://extensions` → 개발자 모드 → **`extension/` 폴더**를 1회 로드하면 영구 자동 연결됩니다. *(소비자용 웹 UI 연동은 개인 실험용 워크플로우입니다.)*
 > - **비효율 6구간 자동 제외(OFF)**: 1~2줄 수정·3회 초과 디버깅·이미 읽은 파일·로컬 미디어/브라우저·민감 파일·대규모 반복 편집은 매번 끄지 않아도 로컬 `agy` 단독으로 직행합니다.
 > - **양방향 지원 (선택)**: 반대로 Gemini 웹/데스크톱 앱(`Alt+G`)에서 로컬 `agy`를 부르고 싶을 때는 `npm run apply -- --with-http --open`으로 HTTPS MCP 커넥터도 함께 켤 수 있습니다.
+> - **대기열 모드 (자동 · HTTPS 커넥터가 켜져 있을 때)**: 에이전트의 질문을 Gemini가 커넥터 도구(`wait_for_question` → `submit_answer`)로 직접 받아 답합니다. 화면 글자를 읽어 오지 않아 빠릅니다. 실측(2026-12-05): 루프가 돌고 있으면 2~3초, 꺼져 있으면 브릿지가 새 채팅에 `@Gemini Agy Bridge 시작 <세션 코드>`를 대신 입력해 약 11초.
+>   - **작업(세션)마다 Gemini 채팅 따로**: 에이전트 세션(창) 하나마다 Gemini 채팅과 백그라운드 탭이 하나씩 붙어 동시에 돕니다. 같은 세션의 이어지는 질문은 같은 채팅으로 가서 앞 내용을 기억하고, 관계없는 일은 `new_chat: true`로 새 채팅을 엽니다. 10분 동안 질문이 없으면 그 탭은 닫고, 다음 질문 때 같은 채팅을 다시 엽니다. 실측: 세션 2개 동시 질문 11.4초·17.2초(둘 다 정답), 이어 묻기 3.3초. 처음 한 번 Gemini가 묻는 `submit_answer` 허용 창에서 **항상 허용**을 누르면 그 뒤로는 손댈 것이 없고, 실패하면 기존 Chrome 방식으로 자동 전환됩니다.
 
 ### 설치 후 확인 / 켜기 / 끄기
 - **전체 상태 한 번에 점검**: `npm run status` (또는 `agy`에서 `/bridge status` — MCP 등록 · Chrome · 로컬 서버 · 외부 터널까지 전부 확인)
 - **수동 테스트**: `npm run ask-gemini -- --workspace "." --prompt "이 프로젝트 구조 요약해 줘"`
-- **끄기**: `agy`에서 `/bridge off` (또는 `Ctrl+C`)
+- **끄기**: 이 세션에서만 끄기는 `/bridge off`, 브릿지 프로그램까지 끄기는 `/bridge stop` (또는 `Ctrl+C`)
+
+### Gemini 자체 모델·도구 쓰기 (Deep Research · Canvas · 이미지 …)
+에이전트에게 "브릿지로 **딥리서치** 해 줘", "**Neon**한테 물어봐"처럼 Gemini의 모델이나 도구를 이름으로 말하면, 브릿지가 Gemini 입력창의 모델 선택기·도구 메뉴에서 그 항목을 고른 뒤 질문을 보냅니다.
+
+| 하고 싶은 것 | 에이전트에서 | 터미널에서 |
+|---|---|---|
+| 모델 지정 | `ask_gemini_planner({ question, model: "Neon" })` | `npm run ask-gemini -- --model neon --prompt "…"` |
+| 도구 지정 | `ask_gemini_planner({ question, tool: "Canvas" })` | `npm run ask-gemini -- --tool canvas --prompt "…"` |
+| Deep Research | `tool: "Deep Research"` 또는 `deep_research: true` | `npm run ask-gemini -- --deep-research --prompt "…"` |
+
+- **이름은 지금 메뉴에 보이는 것 그대로**: 메뉴 글자의 일부면 되고("딥리서치", "캔버스", "카본"도 통함), 없는 이름이면 지금 고를 수 있는 목록을 오류로 돌려줍니다. 모델·도구가 바뀌어도 코드를 고칠 필요가 없습니다.
+- **모델은 그 질문에만**: Gemini는 마지막에 고른 모델을 다음 채팅에도 계속 쓰므로, 질문을 보낸 직후 원래 모델로 되돌립니다.
+- **Deep Research**: 계획 카드의 '연구 시작'까지 누르고 보고서와 출처 링크를 돌려줍니다(5~30분). 이미지·동영상·음악은 Gemini 채팅 주소를 돌려줍니다.
+- **기다리는 동안 다른 세션은 그대로**: 이런 질문은 세션마다 따로 여는 탭에서 돌고, 질문을 보낸 뒤에는 다른 세션의 질문을 막지 않습니다.
+- **조건**: 기존 Chrome 연결(원격 디버깅)에서만 됩니다. 대기열 모드·확장 프로그램 방식은 메뉴를 누를 수 없습니다. 화면 확인은 2026-12 한국어 Gemini 웹 기준입니다.
 
 ### 직접 설치 (3단계)
 
@@ -41,8 +67,8 @@ https://github.com/xodn-sell/gemini-agy-bridge 이 저장소 보고 내 PC에 �
 
 ### 1단계: 설치 및 초기 설정
 ```bash
-git clone https://github.com/xodn-sell/gemini-agy-bridge.git
-cd gemini-agy-bridge
+git clone https://github.com/xodn-sell/bridge-on-gemini.git
+cd bridge-on-gemini
 npm install
 npm run setup
 ```
@@ -76,7 +102,7 @@ https://<random>.trycloudflare.com/mcp/<secretToken>
 
 ---
 
-## 제공되는 MCP 도구 (8종)
+## 제공되는 MCP 도구 (10종)
 
 | 도구 | AGY 토큰 | 역할 |
 | :--- | :---: | :--- |
@@ -88,6 +114,8 @@ https://<random>.trycloudflare.com/mcp/<secretToken>
 | `agy_exec` | 소비 | 확정된 패치 명세를 로컬 `agy --print`로 실행 (토큰 사용량·`conversation_id` 반환) |
 | `agy_resume` | 소비 | 이전 `conversation_id`를 이어서 빠른 후속 수정 |
 | `bridge_stats` | 0 | 누적 0토큰 읽기 횟수 vs `agy` 호출 횟수·토큰 통계 확인 |
+| `wait_for_question` | 0 | (대기열 모드) 로컬 `agy`가 보낸 다음 질문을 받음 (한 번에 최대 20초 대기) |
+| `submit_answer` | 0 | (대기열 모드) 답을 로컬 `agy`에 돌려주고 이어서 다음 질문을 받음 |
 
 ---
 

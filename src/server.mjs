@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { BRIDGE_ROOT, appendLog, loadConfig } from "./config.mjs";
 import { chromeAutoConnect } from "./chrome-autoconnect.mjs";
-import { registerBridgeTools } from "./tools.mjs";
+import { geminiQueue, registerBridgeTools } from "./tools.mjs";
 
 const config = loadConfig();
 const MCP_PATH = `/mcp/${config.secretToken}`;
@@ -107,8 +107,36 @@ const server = http.createServer(async (req, res) => {
         chromeNativeConnecting: native.connecting,
         chromeNativeLastError: native.lastError,
         chromeExtensionConnected: Date.now() - lastExtensionSeen < 35000,
+        geminiQueueListening: geminiQueue.listening(),
       })
     );
+    return;
+  }
+
+  // ── Localhost-only Gemini queue mode: agy question -> waiting wait_for_question call ──
+  if (url.pathname === "/queue/ask" && req.method === "POST") {
+    if (!isLocalDirectRequest(req) || origin) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Forbidden: localhost only" }));
+      return;
+    }
+    let body;
+    try { body = await readJsonBody(req); } catch {}
+    if (!body?.prompt) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: "prompt is required" }));
+      return;
+    }
+    const session = typeof body.session === "string" ? body.session : "";
+    // loopStarting: the caller just typed the start phrase into Gemini, so the first poll is still on its way.
+    if (!geminiQueue.listening(session) && body.loopStarting !== true) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false, reason: "no_listener" }));
+      return;
+    }
+    const result = await geminiQueue.ask(session, body.prompt, Number(body.timeoutMs || 180000), Number(body.pickupMs) || undefined);
+    res.writeHead(result.ok ? 200 : 504, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(result));
     return;
   }
 
@@ -160,6 +188,11 @@ const server = http.createServer(async (req, res) => {
           prompt: body.prompt,
           newChat: body.newChat !== false,
           timeoutMs: Number(body.timeoutMs || 180000),
+          sendOnly: body.sendOnly === true,
+          sessionKey: typeof body.sessionKey === "string" && body.sessionKey ? body.sessionKey : null,
+          deepResearch: body.deepResearch === true,
+          model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : null,
+          tool: typeof body.tool === "string" && body.tool.trim() ? body.tool.trim() : null,
         });
         res.writeHead(result.ok ? 200 : 500, { "Content-Type": "application/json" });
         res.end(JSON.stringify(result));
@@ -185,7 +218,7 @@ const server = http.createServer(async (req, res) => {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Gemini ↔ AGY Bridge 연결</title>
+<title>Bridge on Gemini 연결</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0b0f17; color: #e6edf3; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
@@ -463,4 +496,8 @@ server.listen(config.port, config.host, () => {
   console.log(`[gemini-agy-bridge] allowedRoots: ${config.allowedRoots.join(", ")}`);
   // Hold the one approved Chrome connection open and auto-reconnect when Chrome restarts.
   chromeAutoConnect.startKeepAlive();
+  // Each agent session's Gemini tab closes after 10 quiet minutes (RAM); its chat reopens on the next question.
+  setInterval(() => {
+    chromeAutoConnect.closeIdleSessionTabs((key) => geminiQueue.listening(key), 10 * 60 * 1000).catch(() => {});
+  }, 60000).unref();
 });

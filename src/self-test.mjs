@@ -3,6 +3,31 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import assert from "node:assert/strict";
+import { pickMenuItem } from "./chrome-autoconnect.mjs";
+
+// Gemini's model / tool names are matched against the live menu labels (2026-12 Korean UI labels below).
+{
+  const tools = ["Google 검색", "이미지 만들기", "동영상 만들기", "음악 만들기", "Canvas", "Deep Research", "가이드 학습"];
+  const models = ["자동 모드 사용자의 요구에 맞게 조정", "일상생활 지원 4 Hydrogen", "심층 분석 4 Neon", "코드 및 복잡한 작업 4 카본"];
+  const tool = (w) => tools[pickMenuItem(w, tools)];
+  const model = (w) => models[pickMenuItem(w, models)];
+  assert.equal(tool("딥리서치"), "Deep Research");
+  assert.equal(tool("deep research"), "Deep Research");
+  assert.equal(tool("search"), "Google 검색"); // whole words: not "Deep Re-search"
+  assert.equal(tool("image"), "이미지 만들기");
+  assert.equal(tool("영상"), "동영상 만들기");
+  assert.equal(tool("캔버스"), "Canvas");
+  assert.equal(tool("없는 도구"), undefined);
+  assert.equal(model("neon"), "심층 분석 4 Neon");
+  assert.equal(model("Gemini 4 Neon 모델"), "심층 분석 4 Neon");
+  assert.equal(model("carbon"), "코드 및 복잡한 작업 4 카본");
+  assert.equal(model("auto"), "자동 모드 사용자의 요구에 맞게 조정");
+  assert.equal(model(models[0]), models[0]); // a full label finds itself (used to put the model back)
+  assert.equal(model("pro"), undefined);
+  console.log("--- menu name matching OK ---");
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
 
@@ -76,6 +101,43 @@ try {
   if (!packText.includes("pricing.mjs") || !packText.includes("pricing.test.mjs")) {
     throw new Error("pack_context did not bundle demo-app files");
   }
+
+  const listed = JSON.parse(listRes.text).result.tools;
+  if (listed.find((t) => t.name === "pack_context")?.annotations?.readOnlyHint !== true) {
+    throw new Error("pack_context is missing readOnlyHint (Gemini would ask for confirmation)");
+  }
+
+  // Queue mode round trip: wait_for_question (Gemini side) <- /queue/ask (agy side) -> submit_answer
+  const waitP = rpc("tools/call", { name: "wait_for_question", arguments: { wait_seconds: 10 } }, 4);
+  await new Promise((r) => setTimeout(r, 300));
+  const askP = fetch(`http://${cfg.host}:${cfg.port}/queue/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: "ping", timeoutMs: 10000 }),
+  }).then((r) => r.json());
+  const waitText = JSON.parse((await waitP).text).result.content[0].text;
+  const qid = /id=([0-9a-f]+)/.exec(waitText)?.[1];
+  if (!qid || !waitText.includes("ping")) throw new Error("wait_for_question did not receive the queued question");
+  const submitRes = await rpc("tools/call", { name: "submit_answer", arguments: { id: qid, answer: "pong", wait_seconds: 5 } }, 5);
+  const ask = await askP;
+  if (ask.response !== "pong") throw new Error("queue answer not delivered: " + JSON.stringify(ask));
+  const submitText = JSON.parse(submitRes.text).result.content[0].text;
+  if (!submitText.startsWith("previous=delivered\nstatus=idle")) throw new Error("submit_answer result unexpected: " + submitText);
+  console.log("--- queue round trip OK ---");
+
+  // Sessions stay apart: a question for session t2 must not reach the Gemini chat serving t1.
+  const waitT1 = rpc("tools/call", { name: "wait_for_question", arguments: { wait_seconds: 5, session: "selftest-t1" } }, 6);
+  await new Promise((r) => setTimeout(r, 300));
+  const askT2 = await fetch(`http://${cfg.host}:${cfg.port}/queue/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: "for t2 only", session: "selftest-t2", loopStarting: true, pickupMs: 2000, timeoutMs: 5000 }),
+  }).then((r) => r.json());
+  const t1Text = JSON.parse((await waitT1).text).result.content[0].text;
+  if (askT2.reason !== "no_listener" || !t1Text.startsWith("status=idle")) {
+    throw new Error("queue sessions leaked: " + JSON.stringify({ askT2, t1Text }));
+  }
+  console.log("--- queue sessions isolated OK ---");
   console.log("\nSELF-TEST PASSED");
 } finally {
   proc.kill();

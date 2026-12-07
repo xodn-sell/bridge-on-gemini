@@ -1,8 +1,124 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { z } from "zod";
 import { LOGS_DIR, appendLog, resolveAllowedPath } from "./config.mjs";
+
+// MCP tool annotations. Gemini shows its confirmation prompt for destructiveHint/openWorldHint tools,
+// and an unannotated tool counts as destructive by MCP default -> mark the read-only tools honestly.
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const RUNS_AGY = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+
+/**
+ * Gemini queue mode: a Gemini (web/app) chat keeps calling wait_for_question and gets questions as tool
+ * results — no Chrome automation involved. Every local agent session has its own key, Gemini chat and
+ * queue ("lane"), so several tasks run side by side in separate chats. Key "" is the keyless lane
+ * (self-test, a loop started by hand without a code).
+ * ponytail: in-memory; pending questions are lost on server restart.
+ */
+// A live loop always has a call waiting except for a ~2s gap between calls (measured 2026-12-05), and
+// Gemini ends a loop by itself after ~11 calls. 30s here made a question arriving 12s after the last
+// call skip the auto-start and wait for nobody, so keep this just above the gap.
+const LISTENER_ALIVE_MS = 8000;
+// A queued question nobody picks up within this window means the Gemini chat stopped looping -> caller
+// restarts the loop or falls back. Callers pass a shorter window when a loop looked alive (one call
+// waits 20s at most); 60s covers an auto-started loop (Chrome typing + Gemini's first call).
+const PICKUP_TIMEOUT_MS = 60000;
+const newLane = () => ({ jobs: [], waiters: [], inFlight: new Set(), lastPollAt: 0 });
+const laneIsLive = (l) => l.waiters.length > 0 || l.inFlight.size > 0 || Date.now() - l.lastPollAt < LISTENER_ALIVE_MS;
+
+export const geminiQueue = {
+  lanes: new Map(), // session key -> { jobs, waiters, inFlight (handed to Gemini, answer not back yet), lastPollAt }
+  answers: new Map(), // question id -> resolve
+  // question id -> session key, kept after answering so a late submit_answer still finds its lane.
+  // ponytail: never pruned (a few bytes per question); prune by age if a server ever runs for months.
+  sessionOf: new Map(),
+
+  lane(session = "") {
+    if (!this.lanes.has(session)) this.lanes.set(session, newLane());
+    return this.lanes.get(session);
+  },
+
+  /** No session given -> is any lane live (for /health). */
+  listening(session) {
+    if (session === undefined) return [...this.lanes.values()].some(laneIsLive);
+    return laneIsLive(this.lane(session));
+  },
+
+  ask(session, prompt, timeoutMs, pickupMs = PICKUP_TIMEOUT_MS) {
+    const lane = this.lane(session);
+    const id = crypto.randomBytes(4).toString("hex");
+    this.sessionOf.set(id, session);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.answers.delete(id);
+        lane.inFlight.delete(id);
+        lane.jobs = lane.jobs.filter((j) => j.id !== id);
+        resolve({ ok: false, reason: "timeout", error: "Gemini 대기열에서 제한 시간 안에 답이 오지 않았습니다." });
+      }, timeoutMs);
+      this.answers.set(id, (answer) => {
+        clearTimeout(timer);
+        resolve({ ok: true, response: answer });
+      });
+      const waiter = lane.waiters.shift();
+      if (waiter) {
+        lane.inFlight.add(id);
+        waiter({ id, prompt });
+        return;
+      }
+      lane.jobs.push({ id, prompt });
+      setTimeout(() => {
+        if (!lane.jobs.some((j) => j.id === id)) return; // picked up in time
+        lane.jobs = lane.jobs.filter((j) => j.id !== id);
+        this.answers.delete(id);
+        clearTimeout(timer);
+        resolve({ ok: false, reason: "no_listener", error: "Gemini 대기열이 질문을 가져가지 않았습니다." });
+      }, pickupMs);
+    });
+  },
+
+  waitForQuestion(session, timeoutMs, signal) {
+    const lane = this.lane(session);
+    lane.lastPollAt = Date.now();
+    const job = lane.jobs.shift();
+    if (job) {
+      lane.inFlight.add(job.id);
+      return Promise.resolve(job);
+    }
+    return new Promise((resolve) => {
+      const finish = (j) => {
+        clearTimeout(timer);
+        lane.waiters = lane.waiters.filter((w) => w !== waiter);
+        lane.lastPollAt = Date.now();
+        resolve(j);
+      };
+      const waiter = (j) => finish(j);
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      // Gemini gave up on this call: stop handing questions to a dead request.
+      signal?.addEventListener("abort", () => finish(null), { once: true });
+      lane.waiters.push(waiter);
+    });
+  },
+
+  /** Hand a question back to its lane (the call that got it was aborted). */
+  requeue(session, job) {
+    const lane = this.lane(session);
+    lane.inFlight.delete(job.id);
+    lane.jobs.unshift(job);
+  },
+
+  submit(id, answer) {
+    const session = this.sessionOf.get(id) ?? "";
+    const resolve = this.answers.get(id);
+    if (resolve) {
+      this.answers.delete(id);
+      this.lane(session).inFlight.delete(id);
+      resolve(answer);
+    }
+    return { delivered: Boolean(resolve), session };
+  },
+};
 
 const IGNORE_DIRS = new Set([
   "node_modules",
@@ -229,6 +345,7 @@ export function registerBridgeTools(server, config) {
       max_chars: z.number().int().min(2000).max(80000).optional().default(32000),
       include_git: z.boolean().optional().default(true),
     },
+    READ_ONLY,
     async ({ path: relPath, files, max_depth, max_chars, include_git }) => {
       const t0 = Date.now();
       const absRoot = resolveAllowedPath(config, relPath || ".");
@@ -307,6 +424,7 @@ export function registerBridgeTools(server, config) {
       path: z.string().optional().describe("Directory path relative to workspace root or absolute path inside allowedRoots"),
       max_depth: z.number().int().min(1).max(6).optional().default(3),
     },
+    READ_ONLY,
     async ({ path: relPath, max_depth }) => {
       const t0 = Date.now();
       const abs = resolveAllowedPath(config, relPath || ".");
@@ -326,6 +444,7 @@ export function registerBridgeTools(server, config) {
       start_line: z.number().int().min(1).optional().default(1),
       end_line: z.number().int().min(1).optional().default(250),
     },
+    READ_ONLY,
     async ({ path: filePath, start_line, end_line }) => {
       const t0 = Date.now();
       const abs = resolveAllowedPath(config, filePath);
@@ -349,6 +468,7 @@ export function registerBridgeTools(server, config) {
       path: z.string().optional().describe("Subdirectory to scope search"),
       is_regex: z.boolean().optional().default(false),
     },
+    READ_ONLY,
     async ({ query, path: subPath, is_regex }) => {
       const t0 = Date.now();
       const abs = resolveAllowedPath(config, subPath || ".");
@@ -367,6 +487,7 @@ export function registerBridgeTools(server, config) {
       path: z.string().optional().describe("Repository directory inside allowedRoots"),
       include_diff: z.boolean().optional().default(true),
     },
+    READ_ONLY,
     async ({ path: repoPath, include_diff }) => {
       const t0 = Date.now();
       const abs = resolveAllowedPath(config, repoPath || ".");
@@ -395,6 +516,7 @@ export function registerBridgeTools(server, config) {
       mode: z.enum(["accept-edits", "auto", "plan"]).optional().default("auto"),
       model: z.string().optional().describe("Optional agy model override"),
     },
+    RUNS_AGY,
     async ({ task, workspace, effort, mode, model }) => {
       const cwd = resolveAllowedPath(config, workspace || ".");
       const chosenEffort = effort || config.defaultEffort || "high";
@@ -460,6 +582,7 @@ export function registerBridgeTools(server, config) {
       workspace: z.string().optional(),
       effort: z.enum(["low", "medium", "high"]).optional().default("high"),
     },
+    RUNS_AGY,
     async ({ conversation_id, task, workspace, effort }) => {
       const cwd = resolveAllowedPath(config, workspace || ".");
       const chosenEffort = effort || config.defaultEffort || "high";
@@ -518,6 +641,7 @@ export function registerBridgeTools(server, config) {
     "bridge_stats",
     "Return telemetry on zero-token read calls vs agy execution calls and total agy tokens used.",
     {},
+    READ_ONLY,
     async () => {
       const logFile = path.join(LOGS_DIR, "calls.jsonl");
       let readCalls = 0;
@@ -566,6 +690,61 @@ export function registerBridgeTools(server, config) {
           },
         ],
       };
+    }
+  );
+
+  // Gemini gives up on a tool call somewhere between 20s and 25s (measured 2026-12-04): stay well under it.
+  const waitSeconds = z.number().int().min(5).max(20).optional().default(15).describe("How long to wait for the next question");
+
+  // Results carry data only: imperative text in a tool result looks like prompt injection to Gemini,
+  // which then refuses the next call (PERMISSION_DENIED, 2026-12-04). The loop rules live in the descriptions.
+  async function nextQuestion(session, seconds, extra) {
+    const job = await geminiQueue.waitForQuestion(session, (seconds ?? 15) * 1000, extra?.signal);
+    if (job && extra?.signal?.aborted) {
+      geminiQueue.requeue(session, job); // the call died while the question was being handed over
+      return { job: null, text: "status=aborted" };
+    }
+    const tag = session ? `\nsession=${session}` : "";
+    return { job, text: job ? `status=question${tag}\nid=${job.id}\n\n${job.prompt}` : `status=idle${tag}` };
+  }
+
+  server.tool(
+    "wait_for_question",
+    "QUEUE MODE (local coding agent -> you). Start it when the user says 시작/start for this app. " +
+      "If the start message has a session code after 시작 (e.g. '시작 k3f9a2c'), pass that exact code as `session` on every wait_for_question call in this chat: " +
+      "this chat then serves only that agent session. " +
+      "Waits for the next question from the user's local coding agent. On status=question: answer it fully and send the answer with submit_answer " +
+      "(which also returns the next question). On status=idle: call wait_for_question again without writing anything. Keep looping until the user says stop.",
+    {
+      wait_seconds: waitSeconds,
+      session: z.string().max(40).optional().default("").describe("Session code from the start message (the word after 시작); empty if there was none"),
+    },
+    READ_ONLY,
+    async ({ wait_seconds, session }, extra) => {
+      const key = String(session || "").trim();
+      const { job, text } = await nextQuestion(key, wait_seconds, extra);
+      appendLog("calls.jsonl", { tool: "wait_for_question", kind: "queue", session: key, got: job ? job.id : null, chars: job ? job.prompt.length : 0 });
+      return { content: [{ type: "text", text }] };
+    }
+  );
+
+  // One call per question (answer + fetch next): Gemini allows only ~11 tool calls per reply (measured 2026-12-04).
+  server.tool(
+    "submit_answer",
+    "QUEUE MODE: Send your full answer for the question with this id back to the local agent, then wait for the next question. " +
+      "On status=question: answer it and call submit_answer again. On status=idle: call wait_for_question. Keep looping until the user says stop.",
+    {
+      id: z.string().min(1).describe("The id of the question you are answering"),
+      answer: z.string().min(1).describe("Your complete answer, exactly as the local agent should read it"),
+      wait_seconds: waitSeconds,
+    },
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    // The answered id tells which session this chat serves, so the schema stays as Gemini already approved it.
+    async ({ id, answer, wait_seconds }, extra) => {
+      const { delivered, session } = geminiQueue.submit(id, answer);
+      const { job, text } = await nextQuestion(session, wait_seconds, extra);
+      appendLog("calls.jsonl", { tool: "submit_answer", kind: "queue", session, id, delivered, chars: answer.length, got: job ? job.id : null });
+      return { content: [{ type: "text", text: `previous=${delivered ? "delivered" : "expired"}\n${text}` }] };
     }
   );
 }

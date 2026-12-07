@@ -9,11 +9,14 @@
  * Usage:
  *   npm run ask-gemini -- --workspace "/path/to/project" --prompt "Find the root cause of bug X"
  */
+import crypto from "node:crypto";
+import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { BRIDGE_ROOT, appendLog, loadConfig, resolveAllowedPath } from "./config.mjs";
+import { BRIDGE_ROOT, appendLog, isBridgeSecretFile, loadConfig, resolveAllowedPath } from "./config.mjs";
+import { pickMenuItem } from "./chrome-autoconnect.mjs";
 
 const CDP_PORT = Number(process.env.BRIDGE_CDP_PORT || 9222);
 const GEMINI_APP_URL = "https://gemini.google.com/app";
@@ -35,7 +38,7 @@ function isBlockedFile(fullPath) {
   const base = path.basename(fullPath).toLowerCase();
   if (/\/(\.ssh|\.aws|\.gnupg|\.kube|appdata|\.agents\/private)\//.test(norm)) return true;
   if ((base === ".env" || (base.startsWith(".env.") && !base.endsWith(".example"))) || base === "id_rsa" || base === "id_ed25519") return true;
-  if (norm.endsWith("/gemini-agy-bridge/config.json") || norm.endsWith("/gemini-agy-bridge/logs/live-url.txt")) return true;
+  if (isBridgeSecretFile(fullPath)) return true;
   return false;
 }
 
@@ -205,7 +208,68 @@ async function findExistingCdpGeminiTab(port) {
   }
 }
 
-async function tryNativeChromeAutoConnect(cfg, fullPrompt, newChat, timeoutMs) {
+// The same phrase a user can type in the Gemini app/web to start queue mode by hand.
+export const QUEUE_START_PROMPT = "@Gemini Agy Bridge 시작";
+
+/**
+ * Gemini queue mode: a Gemini web/app chat loops on wait_for_question and gets the question as a tool result.
+ * No loop running but the existing Chrome is connected -> type only the short start phrase (not the whole
+ * context), so the user never has to start or restart the loop by hand.
+ */
+// session: one key per local agent session (one stdio MCP process) -> its own Gemini chat, tab and queue,
+// so tasks in different sessions run side by side. No key -> a fresh session for this one question.
+export const newSessionKey = () => `k${crypto.randomBytes(3).toString("hex")}`;
+
+async function tryGeminiQueue(cfg, fullPrompt, timeoutMs, session = newSessionKey()) {
+  const base = `http://${cfg.host}:${cfg.port}`;
+  const health = await fetch(`${base}/health`, { signal: AbortSignal.timeout(1500) }).then((r) => r.json()).catch(() => null);
+  if (!health) return null;
+  const startLoop = async () => {
+    if (!health.chromeNativeConnected) return false;
+    const sent = await fetch(`${base}/chrome/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: `${QUEUE_START_PROMPT} ${session}`, sessionKey: session, sendOnly: true, timeoutMs: 60000 }),
+      signal: AbortSignal.timeout(90000),
+    }).then((r) => r.json()).catch(() => null);
+    return Boolean(sent?.ok);
+  };
+  const ask = (loopStarting) =>
+    fetch(`${base}/queue/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // A live loop picks a question up within one call (20s at most); a fresh one needs Chrome typing too.
+      body: JSON.stringify({ prompt: fullPrompt, session, timeoutMs, loopStarting, pickupMs: loopStarting ? 60000 : 25000 }),
+      signal: AbortSignal.timeout(timeoutMs + 15000),
+    })
+      .then((r) => r.json())
+      .catch(() => null);
+
+  // Not listening -> the server answers no_listener at once; Gemini can also end a loop right after
+  // (it stops itself after ~11 calls). Either way: (re)start this session's loop and ask once more.
+  let data = await ask(false);
+  if (data?.reason === "no_listener" && (await startLoop())) data = await ask(true);
+  return data?.ok && data.response ? data.response : null;
+}
+
+// fetch (undici) gives up after 5 min without response headers; Deep Research answers after 5–30+ min.
+function postJsonNoTimeout(url, body) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method: "POST", headers: { "Content-Type": "application/json" } }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => (text += c));
+      res.on("end", () => {
+        try { resolve(JSON.parse(text)); } catch (err) { reject(err); }
+      });
+    });
+    req.on("error", reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+// direct: { deepResearch, model, tool, sessionKey } = use Gemini's own model / tool in that session's own tab
+async function tryNativeChromeAutoConnect(cfg, fullPrompt, newChat, timeoutMs, direct = null) {
   let health;
   try {
     const hr = await fetch(`http://${cfg.host}:${cfg.port}/health`, { signal: AbortSignal.timeout(1500) });
@@ -229,6 +293,26 @@ async function tryNativeChromeAutoConnect(cfg, fullPrompt, newChat, timeoutMs) {
       if (conn?.reason === "approval_timeout" && !health.chromeExtensionConnected) throw new Error(conn.error);
       return null;
     }
+  }
+
+  if (direct) {
+    const { deepResearch, model, tool, sessionKey } = direct;
+    const data = await postJsonNoTimeout(`http://${cfg.host}:${cfg.port}/chrome/ask`, {
+      prompt: fullPrompt, newChat: deepResearch ? true : newChat, timeoutMs, deepResearch, model, tool, sessionKey,
+    });
+    // A relay server started before this feature ignores model / tool and answers as a plain question.
+    if (data?.ok && ((model && !data.model) || (tool && !data.tool))) {
+      throw new Error("실행 중인 브릿지 서버가 이전 버전이라 Gemini 모델·도구를 고르지 않고 보냈습니다. 브릿지 서버를 다시 시작해 주세요 (/bridge stop 뒤 `npm run apply -- --no-open`).");
+    }
+    const used = [data?.model && `모델 ${data.model}`, data?.tool && `도구 ${data.tool}`].filter(Boolean).join(" · ");
+    const unrestored = data?.modelRestored === false ? "\n[주의] Gemini 모델 선택기를 원래 모델로 되돌리지 못했습니다. Gemini에서 모델을 직접 확인해 주세요." : "";
+    if (!data?.ok || !data?.response) {
+      throw new Error(`${data?.error || "Gemini did not answer."}${data?.url ? `\n[chat] ${data.url}` : ""}${data?.partial ? `\n[partial]\n${data.partial}` : ""}${unrestored}`);
+    }
+    const tail = deepResearch
+      ? `Deep Research ${Math.round((data.researchMs || 0) / 60000)}분 · ${data.url} · ${data.source}`
+      : `${used} · ${data.url}`;
+    return `${data.response}\n\n[${deepResearch && used ? `${used} · ` : ""}${tail}]${unrestored}`;
   }
 
   const r = await fetch(`http://${cfg.host}:${cfg.port}/chrome/ask`, {
@@ -326,23 +410,34 @@ export async function askGeminiWeb({
   files = [],
   maxChars = 24000,
   newChat = true,
-  timeoutMs = 180000,
+  deepResearch = false, // Gemini 'Deep Research' tool: Chrome route only, research plan auto-started, 5–30+ min
+  model = null, // Gemini's own model, by (part of) its name in the model picker, e.g. "Neon"
+  tool = null, // Gemini's own tool, by (part of) its name in the tools menu, e.g. "Canvas", "이미지"
+  timeoutMs = undefined, // default: 45 min Deep Research, 10 min other tools, 3 min otherwise
+  session = undefined, // queue session key (see newSessionKey); omitted -> a fresh Gemini chat for this question
 } = {}) {
   if (!question || !question.trim()) throw new Error("question is required");
   const t0 = Date.now();
+  // "딥리서치" / "deep research" as a tool name is the Deep Research switch (it has its own long wait).
+  if (tool && pickMenuItem(tool, ["Deep Research"]) === 0) {
+    deepResearch = true;
+    tool = null;
+  }
+  timeoutMs ??= deepResearch ? 45 * 60000 : tool ? 10 * 60000 : 180000;
 
   const cfg = loadConfig();
   if (workspace && cfg.allowedRoots && cfg.allowedRoots.length > 0) {
     resolveAllowedPath(cfg, workspace);
   }
 
-  const contextText = workspace || (files && files.length > 0)
+  // A Gemini tool (research, image, Canvas ...) works on the question itself: no code context, no planner role.
+  const contextText = !deepResearch && !tool && (workspace || (files && files.length > 0))
     ? packLocalContext(workspace, files, maxChars, question)
     : "";
 
   const fullPrompt = contextText
-    ? `너는 로컬 코딩 에이전트(Antigravity)를 지원하는 수석 아키텍트(Planner)다.
-아래 프로젝트 코드와 질문을 분석해, 로컬 Antigravity가 추가 탐색 없이 바로 수정할 수 있도록 ① 핵심 원인/설계 결론 ② 수정할 정확한 파일 경로·함수·변경 로직 ③ 주의할 엣지 케이스 ④ 검증 명령어를 간결하고 정확하게 작성해 줘.
+    ? `너는 로컬 코딩 에이전트를 지원하는 수석 아키텍트(Planner)다.
+아래 프로젝트 코드와 질문을 분석해, 로컬 에이전트가 추가 탐색 없이 바로 수정할 수 있도록 ① 핵심 원인/설계 결론 ② 수정할 정확한 파일 경로·함수·변경 로직 ③ 주의할 엣지 케이스 ④ 검증 명령어를 간결하고 정확하게 작성해 줘.
 
 [요청]
 ${question.trim()}
@@ -350,6 +445,31 @@ ${question.trim()}
 [프로젝트 컨텍스트]
 ${contextText}`
     : question.trim();
+
+  // Gemini's own model / tool / Deep Research live in the input box's menus, so only the native Chrome
+  // route can do it. Each agent session gets its own tab for these (key "<session>-x").
+  if (deepResearch || model || tool) {
+    const resp = await tryNativeChromeAutoConnect(cfg, fullPrompt, newChat, timeoutMs, { deepResearch, model, tool, sessionKey: `${session || "cli"}-x` });
+    if (!resp) throw new Error("Gemini 모델·도구·Deep Research는 Chrome 연결이 필요해요. `npm run status`로 chromeNativeConnected 를 확인해 주세요.");
+    const elapsedMs = Date.now() - t0;
+    const via = `chrome-native-autoconnect (${[deepResearch && "deep research", model && `model ${model}`, tool && `tool ${tool}`].filter(Boolean).join(", ")})`;
+    appendLog("ask-gemini.jsonl", { via, workspace: workspace || null, contextChars: contextText.length, responseChars: resp.length, elapsedMs });
+    return { response: resp, contextChars: contextText.length, elapsedMs, via };
+  }
+
+  // Priority 0: Gemini queue mode (user keeps a Gemini web/app chat looping on wait_for_question)
+  const queueResp = await tryGeminiQueue(cfg, fullPrompt, timeoutMs, session || undefined);
+  if (queueResp) {
+    const elapsedMs = Date.now() - t0;
+    appendLog("ask-gemini.jsonl", {
+      via: "gemini-queue",
+      workspace: workspace || null,
+      contextChars: contextText.length,
+      responseChars: queueResp.length,
+      elapsedMs,
+    });
+    return { response: queueResp, contextChars: contextText.length, elapsedMs, via: "gemini-queue" };
+  }
 
   // Priority 1: Native Chrome 144+ Auto-Connect via DevToolsActivePort (ZERO extension, ZERO new Chrome!)
   const nativeResp = await tryNativeChromeAutoConnect(cfg, fullPrompt, newChat, timeoutMs);
@@ -527,22 +647,29 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
   let prompt = "";
   let newChat = true;
   let asJson = false;
+  let deepResearch = false;
+  let model = null;
+  let tool = null;
   const files = [];
 
   for (let i = 0; i < args.length; i++) {
     if ((args[i] === "--workspace" || args[i] === "-w") && args[i + 1]) workspace = args[++i];
     else if ((args[i] === "--prompt" || args[i] === "-p") && args[i + 1]) prompt = args[++i];
+    else if (args[i] === "--prompt-file" && args[i + 1]) prompt = fs.readFileSync(args[++i], "utf8");
     else if ((args[i] === "--file" || args[i] === "-f") && args[i + 1]) files.push(args[++i]);
     else if (args[i] === "--reuse-chat") newChat = false;
+    else if (args[i] === "--deep-research") deepResearch = true;
+    else if (args[i] === "--model" && args[i + 1]) model = args[++i];
+    else if (args[i] === "--tool" && args[i + 1]) tool = args[++i];
     else if (args[i] === "--json") asJson = true;
   }
 
   if (!prompt) {
-    console.error('Usage: npm run ask-gemini -- --prompt "<question>" [--workspace <dir>] [--file <path>] [--reuse-chat] [--json]');
+    console.error('Usage: npm run ask-gemini -- --prompt "<question>" | --prompt-file <path> [--workspace <dir>] [--file <path>] [--reuse-chat] [--deep-research] [--model <name>] [--tool <name>] [--json]');
     process.exit(1);
   }
 
-  askGeminiWeb({ question: prompt, workspace, files, newChat })
+  askGeminiWeb({ question: prompt, workspace, files, newChat, deepResearch, model, tool })
     .then((res) => {
       if (asJson) console.log(JSON.stringify(res, null, 2));
       else console.log(res.response);
