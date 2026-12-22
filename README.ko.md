@@ -2,6 +2,8 @@
 
 # Bridge on Gemini (`bridge-on-gemini`)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-xodn-sell-bridge-on-gemini-980c57e8/badge.svg)](https://www.tensorblock.co/mcp/servers/github-xodn-sell-bridge-on-gemini-980c57e8)
+
 [![MCP](https://img.shields.io/badge/MCP-Compatible-111827)](https://modelcontextprotocol.io/)
 [![Agents](https://img.shields.io/badge/Works%20with-Claude%20Code%20%7C%20Codex%20%7C%20agy-2563EB)](#빠른-시작-agy--claude-code--codex-어디서든)
 [![SWE-bench Tokens](https://img.shields.io/badge/SWE--bench%20Tokens-56.9%25%20Saved-16A34A)](#성능-검증-및-오픈소스-벤치마크-실제-chrome-geminigooglecomapp--공식-swe-bench-lite-20건)
